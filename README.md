@@ -8,6 +8,10 @@ the apps you chose, so they are gone before you can swipe to them.
   AntiSwipe asks first.
 - Everything is saved as you change it, so it is still there next launch.
 
+AntiSwipe is free and open source, under the MIT licence. The source is at
+<https://github.com/Myusernameisnotavaliable/AntiSwipe>; pull requests and
+issues are welcome.
+
 ## Build and run
 
 Only the Command Line Tools are needed; full Xcode is not.
@@ -83,3 +87,8 @@ creates a new signature; if macOS then asks again, allow it once more.
 | `Sources/AntiSwipe/main.swift` | Starts the app |
 | `Resources/Info.plist` | Bundle details, menu-bar only (`LSUIElement`) |
 | `build.sh` | Builds `Build/AntiSwipe.app` |
+| `site/index.html` | The download page |
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Khizar Ali.
