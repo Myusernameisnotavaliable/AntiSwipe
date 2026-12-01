@@ -16,7 +16,11 @@ lipo -create build/AntiSwipe-arm64 build/AntiSwipe-x86_64 -output "$APP/Contents
 rm build/AntiSwipe-arm64 build/AntiSwipe-x86_64
 
 swift make_icon.swift build/AppIcon.iconset
-iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+if ! iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null; then
+  # iconutil refuses some sets; one 512 icon is enough on macOS 11 and later.
+  sips -s format icns build/AppIcon.iconset/icon_512x512.png \
+    --out "$APP/Contents/Resources/AppIcon.icns" >/dev/null
+fi
 rm -rf build/AppIcon.iconset
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
