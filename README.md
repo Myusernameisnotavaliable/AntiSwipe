@@ -1,12 +1,12 @@
 # AntiSwipe
 
-A tiny menu bar app for macOS that stops two-finger back and forward swipes from
-taking you off the page you are on. Flip it on with a shortcut you record and your
-trackpad stops navigating; flip it off and swipes work normally again.
+A tiny menu bar app for macOS that locks the swipes on your screen: press the
+shortcut you choose and left and right swiping stops, so you stay where you are.
+Press it again and swiping works normally.
 
 - Lives in the menu bar as a small panel: no Dock icon, no window in the way.
 - The menu bar icon is a lock, closed while swipes are blocked and open when they are not.
-- A shortcut you record toggles it. The default is ⌃⌥⌘L.
+- Press the shortcut you choose to lock and unlock it: the default is ⌃⌥⌘L.
 - Vertical scrolling is untouched, and nothing is recorded or sent anywhere.
 
 AntiSwipe is free and open source, under the MIT licence. The source is at
