@@ -68,13 +68,21 @@ so updates work once the commit is pushed, even before the page is deployed.
 
 ## The download page
 
+The page is live at <https://antiswipe.pages.dev>, and the zip at
+<https://antiswipe.pages.dev/downloads/AntiSwipe.zip>.
+
 `site/` is a plain static site, `index.html` with `logo.svg`, `version.json` and
 `downloads/AntiSwipe.zip`, and it needs no build step, so Cloudflare Pages can
 serve it as it is:
 
 1. Workers & Pages → Create → Pages → Connect to Git, and pick this repository.
 2. Framework preset **None**, build command empty, build output directory `site`.
-3. Deploy.
+3. Deploy. A project that already exists with another output directory changes it
+   under Settings → Build configuration, then **Retry deployment**.
+
+`index.html` at the repository root forwards a visit to the page in `site/`, so the
+bare address works even while the project serves the repository root; the page is
+then at <https://antiswipe.pages.dev/site/>.
 
 `build.sh` refreshes `version.json` and the zip on every build, so the page's
 Download button, the version it shows and the app's updates all serve the same
@@ -95,6 +103,7 @@ newest copy.
 | `AntiSwipe.swift` | The whole app: the swipe blocker, the shortcut, the updates, the menu bar panel |
 | `make_icon.swift` | Draws the app icon |
 | `build.sh` | Builds `build/AntiSwipe.app`, the zip and the site's version |
+| `index.html` | Forwards a visit to the page in `site/` |
 | `site/index.html` | The download page |
 | `site/version.json` | The newest version, which the page and the app read |
 | `site/downloads/AntiSwipe.zip` | The build the page and the app's updates serve |
