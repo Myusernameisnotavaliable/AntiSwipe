@@ -7,7 +7,9 @@ Press it again and swiping works normally.
 - Lives in the menu bar as a small panel: no Dock icon, no window in the way.
 - The menu bar icon is a lock, closed while swipes are blocked and open when they are not.
 - Press the shortcut you choose to lock and unlock it: the default is ⌃⌥⌘L.
-- Vertical scrolling is untouched, and nothing is recorded or sent anywhere.
+- Updates itself: when a new version is out, the panel offers it and puts it in place.
+- Vertical scrolling is untouched; the only thing it ever fetches is the version
+  file when it checks for updates.
 
 AntiSwipe is free and open source, under the MIT licence. The source is at
 <https://github.com/Myusernameisnotavaliable/AntiSwipe>; pull requests and issues
@@ -40,22 +42,43 @@ chmod +x build.sh
 ```
 
 Output: `build/AntiSwipe.app` and `build/AntiSwipe.zip`, both universal (Apple
-silicon and Intel).
+silicon and Intel), and `site/version.json` plus `site/downloads/AntiSwipe.zip` for
+the download page and the app's updates.
 
-`build.sh` draws the icon with `make_icon.swift` and signs the app ad-hoc.
+`build.sh` draws the icon with `make_icon.swift` and signs the app ad-hoc. Set
+`VERSION` at its top to the version the build is.
+
+## Updates
+
+The app updates itself. On launch, and from **Check for Updates** in the panel, it
+reads `site/version.json`. When that names a newer version, the panel offers
+**Update**, which downloads `site/downloads/AntiSwipe.zip`, swaps the app for it and
+reopens it.
+
+To publish a version:
+
+1. Set `VERSION` in `build.sh` to the new number.
+2. Run `./build.sh`: it writes that version into the app, `site/version.json` and
+   `site/downloads/AntiSwipe.zip`.
+3. Commit and push `site/`, and the page and every installed app pick it up.
+
+The feed is
+<https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/version.json>,
+so updates work once the commit is pushed, even before the page is deployed.
 
 ## The download page
 
-`site/` is a plain static site, `index.html` and `logo.svg`, and it needs no build
-step, so Cloudflare Pages can serve it as it is:
+`site/` is a plain static site, `index.html` with `logo.svg`, `version.json` and
+`downloads/AntiSwipe.zip`, and it needs no build step, so Cloudflare Pages can
+serve it as it is:
 
 1. Workers & Pages → Create → Pages → Connect to Git, and pick this repository.
 2. Framework preset **None**, build command empty, build output directory `site`.
 3. Deploy.
 
-The Download button on the page points at this repository's newest release, so
-publish one before handing the link out: **Releases → Draft a new release**, tag
-`v1.0.0`, and attach `build/AntiSwipe.zip` under that name.
+`build.sh` refreshes `version.json` and the zip on every build, so the page's
+Download button, the version it shows and the app's updates all serve the same
+newest copy.
 
 ## Notes
 
@@ -69,10 +92,12 @@ publish one before handing the link out: **Releases → Draft a new release**, t
 
 | File | What it is |
 | --- | --- |
-| `AntiSwipe.swift` | The whole app: the swipe blocker, the shortcut, the menu bar panel |
+| `AntiSwipe.swift` | The whole app: the swipe blocker, the shortcut, the updates, the menu bar panel |
 | `make_icon.swift` | Draws the app icon |
-| `build.sh` | Builds `build/AntiSwipe.app` and the zip |
+| `build.sh` | Builds `build/AntiSwipe.app`, the zip and the site's version |
 | `site/index.html` | The download page |
+| `site/version.json` | The newest version, which the page and the app read |
+| `site/downloads/AntiSwipe.zip` | The build the page and the app's updates serve |
 | `site/logo.svg` | The mark on the page and the favicon |
 
 ## Licence

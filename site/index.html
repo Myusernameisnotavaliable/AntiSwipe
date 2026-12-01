@@ -81,16 +81,16 @@
     <h1>AntiSwipe</h1>
     <p class="lede">Press a shortcut you choose and your screen locks against left and right swipes. You stay where you are; press it again and swiping works again.</p>
     <div class="actions">
-      <a class="btn primary" href="https://github.com/Myusernameisnotavaliable/AntiSwipe/releases/latest/download/AntiSwipe.zip">Download for Mac</a>
+      <a class="btn primary" href="downloads/AntiSwipe.zip" download>Download for Mac</a>
       <a class="btn ghost" href="https://github.com/Myusernameisnotavaliable/AntiSwipe">View on GitHub</a>
     </div>
-    <p class="meta">Free · macOS 13 or later · Apple Silicon and Intel</p>
+    <p class="meta">Version <span data-version>1.0.0</span> · macOS 13 or later · Apple Silicon and Intel</p>
   </header>
 
   <section>
     <h2>What it does</h2>
     <p>Left and right swipes can throw you back a page, or forward, before you notice. AntiSwipe locks your screen against those horizontal swipes with a shortcut you choose, so nothing moves while it’s on.</p>
-    <p class="dim">It lives in your menu bar as a small panel. No Dock icon, no full-screen window. Vertical scrolling is untouched.</p>
+    <p class="dim">It lives in your menu bar as a small panel: no Dock icon, no window in the way. Vertical scrolling is untouched, and your choices stay on your Mac.</p>
   </section>
 
   <section>
@@ -103,11 +103,17 @@
   </section>
 
   <section>
+    <h2>Updates</h2>
+    <p>AntiSwipe keeps itself current. When a new version is out, the menu bar panel says so and offers <strong>Update</strong>: it downloads the new copy from here, puts it in place and reopens itself.</p>
+    <p class="dim">Nothing to download twice, and this page always serves the newest build. You can also ask from the panel with <strong>Check for Updates</strong>.</p>
+  </section>
+
+  <section>
     <h2>First launch</h2>
     <div class="note">
       <p>AntiSwipe isn’t notarized by Apple yet, so macOS may block the first open. Right-click the app, choose <strong>Open</strong>, then confirm. Or run this once in Terminal:</p>
       <p><code>xattr -dr com.apple.quarantine /Applications/AntiSwipe.app</code></p>
-      <p style="margin:0">When you first switch it on, macOS asks for <strong>Accessibility</strong> access. That’s how AntiSwipe sees and filters swipes. Nothing is recorded or sent anywhere.</p>
+      <p style="margin:0">When you first switch it on, macOS asks for <strong>Accessibility</strong> access. That’s how AntiSwipe sees and filters swipes. Nothing is recorded or sent anywhere; the only thing it fetches is the version file when it checks for updates.</p>
     </div>
   </section>
 
@@ -116,5 +122,11 @@
     <span><a href="https://github.com/Myusernameisnotavaliable/AntiSwipe/releases">All releases</a> · <a href="https://github.com/Myusernameisnotavaliable/AntiSwipe/issues">Report a bug</a></span>
   </footer>
 </main>
+<script>
+  // The page and the app read the same file, which build.sh writes on every build.
+  fetch("version.json").then(r => r.json()).then(v => {
+    document.querySelectorAll("[data-version]").forEach(e => e.textContent = v.version);
+  }).catch(() => {});
+</script>
 </body>
 </html>

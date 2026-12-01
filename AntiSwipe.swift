@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import AppKit
 import Carbon.HIToolbox
@@ -131,6 +132,8 @@ final class Model: ObservableObject {
                                                object: nil, queue: .main) { [weak self] _ in
             self?.cancelRecording()
         }
+        // Look for a newer version a few seconds after launch.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Updater.shared.check() }
     }
 
     private func save() {
@@ -217,6 +220,161 @@ final class Model: ObservableObject {
     }
 }
 
+// MARK: - Updates
+
+struct Update: Decodable {
+    var version: String
+    var zip: String
+    var notes: String?
+}
+
+/// Asks the repository for the newest version and, when it is newer than this copy,
+/// downloads it, swaps it in and reopens the app, so an install stays current
+/// without downloading the zip by hand.
+final class Updater: ObservableObject {
+    static let shared = Updater()
+
+    /// `build.sh` writes this file into site/ on every build.
+    static let feed = URL(string: "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/version.json")!
+
+    @Published private(set) var latest: Update?
+    @Published private(set) var checking = false
+    @Published private(set) var busy = false
+    @Published private(set) var message: String?
+
+    var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    var isNewer: Bool {
+        guard let latest = latest else { return false }
+        return Updater.isNewer(latest.version, than: version)
+    }
+
+    func check() {
+        guard !checking else { return }
+        checking = true
+        var request = URLRequest(url: Updater.feed)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 15
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            let update = data.flatMap { try? JSONDecoder().decode(Update.self, from: $0) }
+            DispatchQueue.main.async {
+                self.checking = false
+                if let update = update {
+                    self.latest = update
+                    self.message = self.isNewer ? "AntiSwipe \(update.version) is out."
+                                                : "AntiSwipe is up to date."
+                } else {
+                    self.message = "Couldn't reach the update server."
+                }
+            }
+        }.resume()
+    }
+
+    func install(_ update: Update) {
+        guard let url = URL(string: update.zip), !busy else { return }
+        busy = true
+        message = "Downloading AntiSwipe \(update.version)…"
+        URLSession.shared.downloadTask(with: url) { file, _, _ in
+            // The system removes this file the moment this returns, so unpack it now.
+            guard let file = file, let folder = Updater.unpack(file, update.version) else {
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.message = "Couldn't download the update."
+                }
+                return
+            }
+            DispatchQueue.main.async { self.swap(in: folder) }
+        }.resume()
+    }
+
+    /// The unpacked update, or nil when it will not unpack or holds no app.
+    private static func unpack(_ zip: URL, _ version: String) -> URL? {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("AntiSwipe \(version)")
+        try? fm.removeItem(at: folder)
+        guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
+        let copy = folder.appendingPathComponent("AntiSwipe.zip")
+        guard (try? fm.copyItem(at: zip, to: copy)) != nil,
+              run("/usr/bin/ditto", ["-x", "-k", copy.path, folder.path]) else { return nil }
+        try? fm.removeItem(at: copy)
+        let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.first(where: { $0.hasSuffix(".app") })
+            .map { folder.appendingPathComponent($0) }
+    }
+
+    @discardableResult
+    private static func run(_ tool: String, _ arguments: [String]) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    /// The app cannot replace itself while it runs, so a script does it afterwards.
+    private func swap(in folder: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        guard let name = names.first(where: { $0.hasSuffix(".app") }) else {
+            busy = false
+            message = "The update holds no app."
+            return
+        }
+        let old = Bundle.main.bundlePath
+        let script = folder.appendingPathComponent("update.sh")
+        let body = """
+        #!/bin/bash
+        # Waits for the old AntiSwipe to quit, then puts the new copy in its place.
+        pid="$1"; old="$2"; new="$3"
+        while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+        sleep 0.5
+        rm -rf "$old.old"
+        if mv "$old" "$old.old" && ditto "$new" "$old"; then
+          rm -rf "$old.old"
+        elif [ -e "$old.old" ]; then
+          rm -rf "$old"
+          mv "$old.old" "$old"
+        fi
+        xattr -dr com.apple.quarantine "$old" 2>/dev/null
+        rm -rf "$(dirname "$new")"
+        open "$old"
+        """
+        guard (try? body.write(to: script, atomically: true, encoding: .utf8)) != nil else {
+            busy = false
+            message = "Couldn't write the update script."
+            return
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path,
+                             String(ProcessInfo.processInfo.processIdentifier),
+                             old,
+                             folder.appendingPathComponent(name).path]
+        guard (try? process.run()) != nil else {
+            busy = false
+            message = "Couldn't start the update."
+            return
+        }
+        NSApplication.shared.terminate(nil)
+    }
+
+    private static func isNewer(_ version: String, than current: String) -> Bool {
+        let a = version.split(separator: ".").map { Int($0) ?? 0 }
+        let b = current.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+}
+
 // MARK: - UI
 
 @main
@@ -235,6 +393,7 @@ struct AntiSwipeApp: App {
 
 struct PanelView: View {
     @EnvironmentObject var m: Model
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -249,7 +408,7 @@ struct PanelView: View {
             Toggle(isOn: Binding(get: { m.enabled }, set: { m.setEnabled($0) })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(m.enabled ? "Locked in" : "Off").font(.headline)
-                    Text(m.enabled ? "Back and forward swipes are blocked"
+                    Text(m.enabled ? "Left and right swipes are blocked"
                                    : "Swipes work normally")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -268,6 +427,17 @@ struct PanelView: View {
                 Text(e).font(.caption).foregroundStyle(.red)
             }
 
+            if updater.isNewer, let update = updater.latest {
+                Button(updater.busy ? "Updating…" : "Update to \(update.version)") {
+                    updater.install(update)
+                }
+                .disabled(updater.busy)
+            }
+
+            if let message = updater.message {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
+
             if m.needsPermission {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("AntiSwipe needs Accessibility access. Turn it on, then flip the switch again.")
@@ -282,6 +452,8 @@ struct PanelView: View {
             }
 
             Divider()
+            Button(updater.checking ? "Checking…" : "Check for Updates") { updater.check() }
+                .disabled(updater.checking || updater.busy)
             Button("Quit AntiSwipe") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
         }

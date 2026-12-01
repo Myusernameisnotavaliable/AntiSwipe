@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+VERSION="1.0.0"   # bump this to publish an update; site/version.json is written from it
 APP="build/AntiSwipe.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -23,7 +24,7 @@ if ! iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.
 fi
 rm -rf build/AppIcon.iconset
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,7 +35,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>com.antiswipe.app</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
@@ -46,4 +47,15 @@ PLIST
 codesign --force --deep --sign - "$APP"
 ditto -c -k --keepParent "$APP" build/AntiSwipe.zip
 
-echo "Done: $APP and build/AntiSwipe.zip"
+# The page and the app's updates read these two, so both always serve this build.
+mkdir -p site/downloads
+cp build/AntiSwipe.zip site/downloads/AntiSwipe.zip
+cat > site/version.json <<JSON
+{
+  "version": "$VERSION",
+  "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
+  "notes": "Locks the swipes on your screen, with the shortcut you choose."
+}
+JSON
+
+echo "Done: $APP, build/AntiSwipe.zip and site/version.json"
