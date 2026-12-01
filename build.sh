@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.0.0"   # bump this to publish an update; site/version.json is written from it
+VERSION="1.1.0"   # bump this to publish an update; site/version.json is written from it
 APP="build/AntiSwipe.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

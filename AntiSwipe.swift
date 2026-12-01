@@ -37,6 +37,22 @@ final class SwipeBlocker {
         tap = nil
         source = nil
     }
+
+    var running: Bool { tap != nil }
+
+    /// How far a scroll event moves sideways, on any of its three fields.
+    static func sideways(_ event: CGEvent) -> Double {
+        abs(Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis2)))
+            + abs(Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)))
+            + abs(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2))
+    }
+
+    /// How far it moves up or down: a scroll mostly this way is left alone.
+    static func upright(_ event: CGEvent) -> Double {
+        abs(Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1)))
+            + abs(Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)))
+            + abs(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1))
+    }
 }
 
 private func swipeTapCallback(_ proxy: CGEventTapProxy,
@@ -48,14 +64,20 @@ private func swipeTapCallback(_ proxy: CGEventTapProxy,
         if let t = SwipeBlocker.shared.tap { CGEvent.tapEnable(tap: t, enable: true) }
         return Unmanaged.passUnretained(event)
     }
-    if type == .scrollWheel {
+    switch type.rawValue {
+    case CGEventType.scrollWheel.rawValue:
+        // Sideways is the swipe itself, so a sideways-dominant scroll is dropped
+        // whole; a vertical scroll keeps going, with its sideways part zeroed.
+        if SwipeBlocker.sideways(event) > SwipeBlocker.upright(event) { return nil }
         event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: 0)
         event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: 0)
         event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: 0)
         return Unmanaged.passUnretained(event)
+    case 31:
+        return nil // a page swipe gesture
+    default:
+        return Unmanaged.passUnretained(event)
     }
-    if type.rawValue == 31 { return nil } // swallow swipe gesture events
-    return Unmanaged.passUnretained(event)
 }
 
 // MARK: - Global hotkey (Carbon, needs no permission)
@@ -101,6 +123,7 @@ final class Model: ObservableObject {
     @Published var enabled = false
     @Published var recording = false
     @Published var needsPermission = false
+    @Published var trusted = AXIsProcessTrusted()
     @Published var error: String?
     @Published var shortcut: Shortcut? {
         didSet { save(); registerHotKey() }
@@ -108,6 +131,7 @@ final class Model: ObservableObject {
 
     private let hotKey = HotKey()
     private var monitor: Any?
+    private var permissionTimer: Timer?
     private let key = "shortcut.v1"
 
     private static let names: [UInt16: String] = [
@@ -149,20 +173,48 @@ final class Model: ObservableObject {
     }
 
     func setEnabled(_ on: Bool) {
-        if on {
-            if SwipeBlocker.shared.start() {
-                enabled = true
-                needsPermission = false
-            } else {
-                enabled = false
-                needsPermission = true
-                let opts = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
-                _ = AXIsProcessTrustedWithOptions(opts)
-            }
-        } else {
+        guard on else {
             SwipeBlocker.shared.stop()
             enabled = false
+            needsPermission = false
+            stopWatchingPermission()
+            return
         }
+        trusted = AXIsProcessTrusted()
+        if trusted, SwipeBlocker.shared.start() {
+            enabled = true
+            needsPermission = false
+            stopWatchingPermission()
+        } else {
+            // Without Accessibility the tap is made but never sees a swipe, so ask,
+            // and lock in by itself the moment the permission is allowed.
+            enabled = false
+            needsPermission = true
+            let opts = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+            watchPermission()
+        }
+    }
+
+    /// Called when the panel opens: macOS may have allowed it since the last look.
+    func refreshPermission() {
+        trusted = AXIsProcessTrusted()
+    }
+
+    /// macOS applies Accessibility to a running app, so keep looking while it is off.
+    private func watchPermission() {
+        guard permissionTimer == nil else { return }
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.trusted = AXIsProcessTrusted()
+            guard self.trusted, !self.enabled else { return }
+            self.setEnabled(true)
+        }
+    }
+
+    private func stopWatchingPermission() {
+        permissionTimer?.invalidate()
+        permissionTimer = nil
     }
 
     // MARK: Recording
@@ -438,9 +490,9 @@ struct PanelView: View {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
 
-            if m.needsPermission {
+            if m.needsPermission || !m.trusted {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("AntiSwipe needs Accessibility access. Turn it on, then flip the switch again.")
+                    Text("macOS isn't letting AntiSwipe block swipes. Turn AntiSwipe on under Privacy & Security → Accessibility; it locks in by itself once you do.")
                         .font(.caption)
                     Button("Open Accessibility settings") {
                         NSWorkspace.shared.open(URL(string:
@@ -461,5 +513,6 @@ struct PanelView: View {
         .frame(width: 280)
         .background(Color.black)
         .preferredColorScheme(.dark)
+        .onAppear { m.refreshPermission() }
     }
 }
