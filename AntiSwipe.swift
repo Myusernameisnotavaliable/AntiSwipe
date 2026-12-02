@@ -3,55 +3,203 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-// MARK: - Swipe blocker (event tap)
+// MARK: - Diagnostics
 
-/// Zeroes horizontal scrolling and drops swipe events system-wide, so
-/// two-finger back/forward swipes can't navigate away from the page.
+/// A few lines in ~/Library/Logs/AntiSwipe.log about whether macOS let AntiSwipe
+/// block the swipes. They say nothing about what you do: no key, no page, no
+/// gesture of yours is written down.
+enum Log {
+    private static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/AntiSwipe.log")
+
+    static func write(_ line: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        guard let data = "\(stamp) \(line)\n".data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+}
+
+// MARK: - The system's page swipe switch
+
+/// The one setting that actually decides whether a two-finger page swipe starts.
+///
+/// Every browser that tracks the swipe asks AppKit for it through
+/// `+[NSEvent isSwipeTrackingFromScrollEventsEnabled]`, and AppKit answers from
+/// this single global preference — the same one the Trackpad pane writes when
+/// "Swipe between pages" is turned off. Filtering scroll events alone cannot
+/// stop a swipe, because the browser begins the gesture from the very first
+/// sideways scroll it gets; with this off it never begins one.
+enum PageSwipe {
+    static let key = "AppleEnableSwipeNavigateWithScrolls"
+
+    /// What the setting was before AntiSwipe turned it off, so it goes back
+    /// exactly as it was: on, off, or never set at all.
+    private static let original = "pageSwipe.original.v1"
+    private static let locked = "pageSwipe.locked.v1"
+
+    /// nil when the key is not set, which macOS reads as on.
+    static func current() -> Bool? {
+        guard let out = run("/usr/bin/defaults", ["read", "-g", key]) else { return nil }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    }
+
+    /// What macOS itself reports. Only ever used for the log: a running app can
+    /// hold the old answer in a cache of its own, so the stored value above is
+    /// what decides whether the lock is in place.
+    static var reportedByAppKit: Bool { NSEvent.isSwipeTrackingFromScrollEventsEnabled }
+
+    static func lock() {
+        let d = UserDefaults.standard
+        if !d.bool(forKey: locked) {
+            d.set(describe(current()), forKey: original)
+            d.set(true, forKey: locked)
+        }
+        write(false)
+    }
+
+    static func restore() {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: locked) else { return }
+        switch d.string(forKey: original) ?? "unset" {
+        case "on": write(true)
+        case "off": write(false)
+        default: _ = run("/usr/bin/defaults", ["delete", "-g", key])
+        }
+        d.set(false, forKey: locked)
+    }
+
+    /// A lock must not outlive the app: a crash would otherwise leave the whole
+    /// Mac unable to swipe until someone found the Trackpad pane again.
+    static func restoreIfLeftLocked() {
+        if UserDefaults.standard.bool(forKey: locked) { restore() }
+    }
+
+    private static func describe(_ value: Bool?) -> String {
+        guard let value = value else { return "unset" }
+        return value ? "on" : "off"
+    }
+
+    private static func write(_ on: Bool) {
+        _ = run("/usr/bin/defaults", ["write", "-g", key, "-bool", on ? "true" : "false"])
+    }
+
+    private static func run(_ tool: String, _ arguments: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+// MARK: - Scroll filter (event tap)
+
+/// A second layer: with this running, even an app that starts a swipe on its own
+/// never sees sideways movement, and a three-finger swipe gesture is swallowed.
+/// It needs Accessibility (and Input Monitoring) access; without it AntiSwipe
+/// still blocks page swipes through the system switch above.
 final class SwipeBlocker {
     static let shared = SwipeBlocker()
     fileprivate var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var watchdog: Timer?
 
-    /// Returns false when Accessibility permission is missing.
+    /// A three-finger swipe arrives as a swipe gesture event; Core Graphics has
+    /// no public `CGEventType` case for it, only the raw number 31.
+    private static let swipe: UInt32 = 31
+
+    /// The full set first, then scroll wheel alone: if macOS refuses a bit it
+    /// drops it from the mask, so try the narrower tap as a fallback.
+    private static let masks: [CGEventMask] = [
+        (1 << CGEventType.scrollWheel.rawValue) | (1 << swipe),
+        (1 << CGEventType.scrollWheel.rawValue)
+    ]
+
+    /// How many swipe gestures have been swallowed, for the log line only.
+    static var blocked = 0
+
+    var running: Bool {
+        guard let tap = tap else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
+
+    /// Returns false when macOS won't let the app see scroll events at all.
     @discardableResult
     func start() -> Bool {
-        if tap != nil { return true }
-        let mask: CGEventMask = (1 << CGEventType.scrollWheel.rawValue) | (1 << 31) // 31 = swipe
-        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap,
-                                        place: .headInsertEventTap,
-                                        options: .defaultTap,
-                                        eventsOfInterest: mask,
-                                        callback: swipeTapCallback,
-                                        userInfo: nil) else { return false }
-        let s = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, t, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
-        CGEvent.tapEnable(tap: t, enable: true)
-        tap = t
-        source = s
-        return true
+        if let t = tap {
+            if CGEvent.tapIsEnabled(tap: t) { return true }
+            stop() // a disabled tap never comes back usefully; make a new one
+        }
+        for mask in SwipeBlocker.masks {
+            guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap,
+                                            place: .headInsertEventTap,
+                                            options: .defaultTap,
+                                            eventsOfInterest: mask,
+                                            callback: swipeTapCallback,
+                                            userInfo: nil) else { continue }
+            let s = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, t, 0)
+            CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
+            CGEvent.tapEnable(tap: t, enable: true)
+            guard CGEvent.tapIsEnabled(tap: t) else {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes)
+                continue
+            }
+            tap = t
+            source = s
+            watch()
+            Log.write("filter on")
+            return true
+        }
+        Log.write("no filter tap: accessibility \(AXIsProcessTrusted()), input monitoring \(CGPreflightListenEventAccess())")
+        return false
     }
 
     func stop() {
         if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
         if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
+        watchdog?.invalidate()
+        watchdog = nil
         tap = nil
         source = nil
     }
 
-    var running: Bool { tap != nil }
-
-    /// How far a scroll event moves sideways, on any of its three fields.
-    static func sideways(_ event: CGEvent) -> Double {
-        abs(Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis2)))
-            + abs(Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)))
-            + abs(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2))
+    /// macOS switches taps off now and then (heavy input, slow handlers), and a
+    /// switched-off tap blocks nothing while still looking fine.
+    private func watch() {
+        guard watchdog == nil else { return }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self = self, let t = self.tap else { return }
+            if !CGEvent.tapIsEnabled(tap: t) { CGEvent.tapEnable(tap: t, enable: true) }
+        }
     }
 
-    /// How far it moves up or down: a scroll mostly this way is left alone.
-    static func upright(_ event: CGEvent) -> Double {
-        abs(Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1)))
-            + abs(Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)))
-            + abs(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1))
+    /// The fields a trackpad reports sideways movement in. The last two are the
+    /// raw and accelerated deltas, which a swipe-tracking browser reads too.
+    private static let horizontal: [CGEventField] = [
+        .scrollWheelEventDeltaAxis2,
+        .scrollWheelEventPointDeltaAxis2,
+        .scrollWheelEventFixedPtDeltaAxis2,
+        .scrollWheelEventRawDeltaAxis2,
+        .scrollWheelEventAcceleratedDeltaAxis2
+    ]
+
+    /// Blanks the sideways part of a scroll and leaves the rest of it whole.
+    /// Dropping the event instead would cut the gesture's phase stream in half,
+    /// which can leave an app waiting for an ending that never arrives.
+    static func blankSideways(_ event: CGEvent) {
+        for field in horizontal { event.setDoubleValueField(field, value: 0) }
     }
 }
 
@@ -62,19 +210,17 @@ private func swipeTapCallback(_ proxy: CGEventTapProxy,
     // macOS disables slow/idle taps; turn it back on.
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
         if let t = SwipeBlocker.shared.tap { CGEvent.tapEnable(tap: t, enable: true) }
+        Log.write("filter switched off by macOS, back on")
         return Unmanaged.passUnretained(event)
     }
     switch type.rawValue {
     case CGEventType.scrollWheel.rawValue:
-        // Sideways is the swipe itself, so a sideways-dominant scroll is dropped
-        // whole; a vertical scroll keeps going, with its sideways part zeroed.
-        if SwipeBlocker.sideways(event) > SwipeBlocker.upright(event) { return nil }
-        event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: 0)
-        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: 0)
-        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: 0)
+        SwipeBlocker.blankSideways(event)
         return Unmanaged.passUnretained(event)
     case 31:
-        return nil // a page swipe gesture
+        SwipeBlocker.blocked += 1
+        if SwipeBlocker.blocked % 50 == 1 { Log.write("swipe gesture swallowed") }
+        return nil
     default:
         return Unmanaged.passUnretained(event)
     }
@@ -122,8 +268,9 @@ final class Model: ObservableObject {
 
     @Published var enabled = false
     @Published var recording = false
-    @Published var needsPermission = false
-    @Published var trusted = AXIsProcessTrusted()
+    @Published var needsAccessibility = false
+    @Published var needsInputMonitoring = false
+    @Published var filterOn = false
     @Published var error: String?
     @Published var shortcut: Shortcut? {
         didSet { save(); registerHotKey() }
@@ -132,7 +279,9 @@ final class Model: ObservableObject {
     private let hotKey = HotKey()
     private var monitor: Any?
     private var permissionTimer: Timer?
+    private var keepLockedTimer: Timer?
     private let key = "shortcut.v1"
+    private let enabledKey = "enabled.v1"
 
     private static let names: [UInt16: String] = [
         49: "Space", 36: "↩", 48: "⇥", 51: "⌫", 123: "←", 124: "→", 125: "↓", 126: "↑",
@@ -141,6 +290,15 @@ final class Model: ObservableObject {
     ]
 
     init() {
+        // A lock can't outlive the app: if the last run never got to unlock (a
+        // crash, a forced quit), the Mac's swipes are still off. Put them back.
+        PageSwipe.restoreIfLeftLocked()
+        // And give them back on the way out, however the app ends.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.release()
+        }
+
         if let d = UserDefaults.standard.data(forKey: key),
            let s = try? JSONDecoder().decode(Shortcut.self, from: d) {
             shortcut = s
@@ -152,6 +310,13 @@ final class Model: ObservableObject {
         }
         hotKey.onPress = { [weak self] in self?.setEnabled(!(self?.enabled ?? false)) }
         registerHotKey()
+        Log.write("launch: accessibility \(AXIsProcessTrusted()), input monitoring \(CGPreflightListenEventAccess()), page swipe \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
+        if UserDefaults.standard.bool(forKey: enabledKey) {
+            // Come back on after a relaunch, once the menu bar is up.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.setEnabled(true)
+            }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.cancelRecording()
@@ -174,47 +339,100 @@ final class Model: ObservableObject {
 
     func setEnabled(_ on: Bool) {
         guard on else {
-            SwipeBlocker.shared.stop()
-            enabled = false
-            needsPermission = false
-            stopWatchingPermission()
+            release()
             return
         }
-        trusted = AXIsProcessTrusted()
-        if trusted, SwipeBlocker.shared.start() {
-            enabled = true
-            needsPermission = false
-            stopWatchingPermission()
-        } else {
-            // Without Accessibility the tap is made but never sees a swipe, so ask,
-            // and lock in by itself the moment the permission is allowed.
+
+        // The lock itself: with this off, no browser starts a page swipe.
+        PageSwipe.lock()
+        guard PageSwipe.current() == false else {
             enabled = false
-            needsPermission = true
-            let opts = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(opts)
-            watchPermission()
+            error = "macOS wouldn't let AntiSwipe turn off Swipe between pages."
+            Log.write("lock refused: the setting is still \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
+            return
         }
+        enabled = true
+        error = nil
+        UserDefaults.standard.set(true, forKey: enabledKey)
+
+        // The second layer, which also stops sideways scrolling in apps and
+        // three-finger swipe gestures. It needs permissions; without them the
+        // lock above still holds, so this only ever adds to it.
+        startFilter()
+        watchPermissions()
+        keepLocked()
+        Log.write("locked, filter \(filterOn)")
     }
 
-    /// Called when the panel opens: macOS may have allowed it since the last look.
-    func refreshPermission() {
-        trusted = AXIsProcessTrusted()
-    }
-
-    /// macOS applies Accessibility to a running app, so keep looking while it is off.
-    private func watchPermission() {
-        guard permissionTimer == nil else { return }
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            self.trusted = AXIsProcessTrusted()
-            guard self.trusted, !self.enabled else { return }
-            self.setEnabled(true)
-        }
-    }
-
-    private func stopWatchingPermission() {
+    /// Switches everything off and puts the Mac's own setting back as it was.
+    private func release() {
+        keepLockedTimer?.invalidate()
+        keepLockedTimer = nil
         permissionTimer?.invalidate()
         permissionTimer = nil
+        PageSwipe.restore()
+        SwipeBlocker.shared.stop()
+        enabled = false
+        filterOn = false
+        UserDefaults.standard.set(false, forKey: enabledKey)
+        Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
+    }
+
+    /// macOS may have turned the setting back on (the Trackpad pane, a settings
+    /// sync), and then swipes would come back with the switch still on.
+    private func keepLocked() {
+        guard keepLockedTimer == nil else { return }
+        keepLockedTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self = self, self.enabled else { return }
+            if PageSwipe.current() != false {
+                PageSwipe.lock()
+                Log.write("the setting was back on, locked again")
+            }
+            if !self.filterOn { self.startFilter() }
+        }
+    }
+
+    private func startFilter() {
+        guard SwipeBlocker.shared.start() else {
+            filterOn = false
+            needsAccessibility = !AXIsProcessTrusted()
+            needsInputMonitoring = !CGPreflightListenEventAccess()
+            return
+        }
+        filterOn = true
+        needsAccessibility = false
+        needsInputMonitoring = false
+    }
+
+    /// Called when the panel opens: macOS may have allowed something since the
+    /// last look, and a switch flipped elsewhere shows up here.
+    func refresh() {
+        needsAccessibility = !AXIsProcessTrusted()
+        needsInputMonitoring = !CGPreflightListenEventAccess()
+        guard enabled else { return }
+        if PageSwipe.current() != false { PageSwipe.lock() }
+        if !filterOn { startFilter() }
+    }
+
+    /// Accessibility and Input Monitoring are applied to a running app, so keep
+    /// looking while the filter is off and add it the moment they are granted.
+    private func watchPermissions() {
+        guard permissionTimer == nil else { return }
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self = self, self.enabled, !self.filterOn else { return }
+            self.startFilter()
+        }
+    }
+
+    /// Asks for whichever permission is missing, so the second layer can start.
+    func askForAccess() {
+        needsAccessibility = !AXIsProcessTrusted()
+        needsInputMonitoring = !CGPreflightListenEventAccess()
+        if needsAccessibility {
+            let opts = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+        if needsInputMonitoring { _ = CGRequestListenEventAccess() }
     }
 
     // MARK: Recording
@@ -429,6 +647,24 @@ final class Updater: ObservableObject {
 
 // MARK: - UI
 
+/// Opens one pane of Privacy & Security in System Settings.
+private func openPrivacy(_ pane: String) {
+    let specific = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
+    if !NSWorkspace.shared.open(specific) {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security")!)
+    }
+}
+
+/// On some macOS versions a granted permission only reaches a running app after
+/// a relaunch, so offer the restart instead of asking for one.
+private func relaunch() {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = ["-n", Bundle.main.bundleURL.path]
+    guard (try? p.run()) != nil else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApplication.shared.terminate(nil) }
+}
+
 @main
 struct AntiSwipeApp: App {
     @StateObject private var model = Model.shared
@@ -443,44 +679,81 @@ struct AntiSwipeApp: App {
     }
 }
 
+/// The panel. On macOS 26 and later it is Liquid Glass: the blocks of the panel
+/// sit on panes of glass and the buttons are glass too. The type checker reads
+/// the whole file whatever the system, so the glass itself lives only behind
+/// `if #available` in a helper that takes the content it wraps.
 struct PanelView: View {
     @EnvironmentObject var m: Model
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Text("‹").opacity(0.4)
-                Capsule().frame(width: 3, height: 16)
-                Text("›").opacity(0.4)
-                Text("AntiSwipe").font(.headline).padding(.leading, 4)
+        Group {
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: 12) { sections }
+            } else {
+                sections
             }
-            .font(.system(size: 18, weight: .semibold))
+        }
+        .frame(width: 300)
+        .padding(14)
+        .preferredColorScheme(.dark)
+        .onAppear { m.refresh() }
+    }
 
-            Toggle(isOn: Binding(get: { m.enabled }, set: { m.setEnabled($0) })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(m.enabled ? "Locked in" : "Off").font(.headline)
-                    Text(m.enabled ? "Left and right swipes are blocked"
-                                   : "Swipes work normally")
-                        .font(.caption).foregroundStyle(.secondary)
+    private var sections: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+
+            glassCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle(isOn: Binding(get: { m.enabled }, set: { m.setEnabled($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.enabled ? "Locked in" : "Off").font(.headline)
+                            Text(m.enabled ? "Page swipes are blocked" : "Swipes work normally")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.switch)
+
+                    HStack {
+                        Text("Shortcut").foregroundStyle(.secondary)
+                        Spacer()
+                        glassButton(m.recording ? "Press keys… (esc cancels)" : (m.shortcut?.label ?? "Record")) {
+                            m.recording ? m.cancelRecording() : m.startRecording()
+                        }
+                    }
+
+                    if let e = m.error {
+                        Text(e).font(.caption).foregroundStyle(.red)
+                    }
                 }
             }
-            .toggleStyle(.switch)
 
-            HStack {
-                Text("Shortcut").foregroundStyle(.secondary)
-                Spacer()
-                Button(m.recording ? "Press keys… (esc cancels)" : (m.shortcut?.label ?? "Record")) {
-                    m.recording ? m.cancelRecording() : m.startRecording()
+            if m.enabled, m.needsAccessibility || m.needsInputMonitoring {
+                glassCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(m.filterOn
+                             ? "Page swipes are blocked."
+                             : "Page swipes are blocked. Turning on Accessibility and Input Monitoring also stops sideways scrolling and three-finger swipes.")
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if m.needsAccessibility {
+                            glassButton("Open Accessibility settings") { openPrivacy("Privacy_Accessibility") }
+                        }
+                        if m.needsInputMonitoring {
+                            glassButton("Open Input Monitoring settings") { openPrivacy("Privacy_ListenEvent") }
+                        }
+                        HStack {
+                            glassButton("Ask again") { m.askForAccess() }
+                            glassButton("Restart AntiSwipe") { relaunch() }
+                        }
+                    }
                 }
-            }
-
-            if let e = m.error {
-                Text(e).font(.caption).foregroundStyle(.red)
             }
 
             if updater.isNewer, let update = updater.latest {
-                Button(updater.busy ? "Updating…" : "Update to \(update.version)") {
+                glassButton(updater.busy ? "Updating…" : "Update to \(update.version)") {
                     updater.install(update)
                 }
                 .disabled(updater.busy)
@@ -490,29 +763,59 @@ struct PanelView: View {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
 
-            if m.needsPermission || !m.trusted {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("macOS isn't letting AntiSwipe block swipes. Turn AntiSwipe on under Privacy & Security → Accessibility; it locks in by itself once you do.")
-                        .font(.caption)
-                    Button("Open Accessibility settings") {
-                        NSWorkspace.shared.open(URL(string:
-                            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-                    }
-                }
-                .padding(8)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                glassButton(updater.checking ? "Checking…" : "Check for Updates") { updater.check() }
+                    .disabled(updater.checking || updater.busy)
+                Spacer()
+                glassButton("Quit") { NSApplication.shared.terminate(nil) }
+                    .keyboardShortcut("q")
             }
-
-            Divider()
-            Button(updater.checking ? "Checking…" : "Check for Updates") { updater.check() }
-                .disabled(updater.checking || updater.busy)
-            Button("Quit AntiSwipe") { NSApplication.shared.terminate(nil) }
-                .keyboardShortcut("q")
         }
-        .padding(16)
-        .frame(width: 280)
-        .background(Color.black)
-        .preferredColorScheme(.dark)
-        .onAppear { m.refreshPermission() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("‹").opacity(0.35)
+            Capsule().frame(width: 3, height: 16)
+            Text("›").opacity(0.35)
+            Text("AntiSwipe").font(.system(size: 17, weight: .semibold)).padding(.leading, 4)
+            Spacer()
+            Button {
+                m.refresh()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(.plain)
+            .opacity(0.55)
+        }
+    }
+
+    /// A block of the panel: a pane of Liquid Glass on macOS 26, a quiet fill
+    /// before that.
+    @ViewBuilder
+    private func glassCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content()
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        } else {
+            content()
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(Color.white.opacity(0.09)))
+        }
+    }
+
+    /// Glass buttons on macOS 26, ordinary ones before that.
+    @ViewBuilder
+    private func glassButton(_ title: String, action: @escaping () -> Void) -> some View {
+        if #available(macOS 26.0, *) {
+            Button(title, action: action).buttonStyle(.glass)
+        } else {
+            Button(title, action: action).buttonStyle(.bordered)
+        }
     }
 }

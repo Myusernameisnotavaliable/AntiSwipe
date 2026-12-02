@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
-  "notes": "Locks the swipes on your screen, with the shortcut you choose."
+  "notes": "Blocks page swipes at the system setting browsers read, so they cannot start. Liquid Glass panel on macOS 26."
 }
