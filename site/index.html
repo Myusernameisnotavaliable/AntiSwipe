@@ -141,7 +141,7 @@
       <a class="btn primary" href="downloads/AntiSwipe.zip" download>Download for Mac</a>
       <a class="btn" href="https://github.com/Myusernameisnotavaliable/AntiSwipe">View on GitHub</a>
     </div>
-    <p class="meta">Version <span data-version>1.3.0</span> · macOS 26 or later · built for this Mac · Apple silicon and Intel</p>
+    <p class="meta">Version <span data-version>1.4.0</span> · macOS 26 or later · built for this Mac · Apple silicon and Intel</p>
   </header>
 
   <div class="grid">
@@ -171,7 +171,7 @@
     <h2>First launch</h2>
     <p>AntiSwipe isn’t notarized by Apple yet, so macOS may block the first open. Right-click the app, choose <strong>Open</strong>, then confirm. Or run this once in Terminal:</p>
     <p><code>xattr -dr com.apple.quarantine /Applications/AntiSwipe.app</code></p>
-    <p class="dim">The page-swipe lock needs no permission at all. The swipe between desktops needs <strong>Input Monitoring</strong>, because that is how the app reaches the trackpad's own settings; without it the panel says so. <strong>Accessibility</strong> adds a third layer that also stops sideways scrolling inside a page. Nothing is recorded or sent anywhere: the only thing it fetches is the version file when it checks for updates.</p>
+    <p class="dim">Nothing has to be granted to lock the swipes, and the app never nags for a permission. Page swipes stop the moment you switch it on. The swipe between desktops is a trackpad driver setting, so it stops at your next login, and the panel says so. <strong>Accessibility</strong> is optional and adds a filter that also stops sideways scrolling inside a page. Nothing is recorded or sent anywhere: the only thing it fetches is the version file when it checks for updates.</p>
   </section>
 
   <footer>

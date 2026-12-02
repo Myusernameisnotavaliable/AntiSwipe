@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.3.0"   # bump this to publish an update; site/version.json is written from it
+VERSION="1.4.0"   # bump this to publish an update; site/version.json is written from it
 
 # The app is built and signed in a temporary folder, not in the project: when the
 # project sits in an iCloud or Dropbox folder the sync agent re-attaches
@@ -73,7 +73,7 @@ cat > site/version.json <<JSON
 {
   "version": "$VERSION",
   "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
-  "notes": "Blocks page swipes and the swipe between desktops and full-screen apps, applying at once with no logout. Liquid Glass panel on macOS 26."
+  "notes": "No permission prompts for the swipe lock: page swipes stop at once, the desktop swipe stops at the next login. Liquid Glass panel on macOS 26."
 }
 JSON
 

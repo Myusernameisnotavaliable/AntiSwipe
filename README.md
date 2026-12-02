@@ -34,15 +34,21 @@ outlive the app either: if the last run was killed, the next launch puts the
 setting back before doing anything else.
 
 The swipe that carries you to another desktop or full-screen app is a different
-setting, held in the trackpad's own preferences: `TrackpadThreeFingerHorizSwipeGesture`
-and `TrackpadFourFingerHorizSwipeGesture`. AntiSwipe writes them on the trackpad's
-live HID service, the same copy the Trackpad pane writes and the window server
-reads, so it takes effect at once with no logout. That needs **Input Monitoring**:
-without it the app can't reach the trackpad, and the panel says so.
+setting, kept by the trackpad driver in `com.apple.AppleMultitouchTrackpad`:
+`TrackpadThreeFingerHorizSwipeGesture` and `TrackpadFourFingerHorizSwipeGesture`.
+Only the driver can change it while it runs, and only System Settings may ask it
+to: an app that writes the preference alone is ignored until the driver next
+starts. So AntiSwipe writes those keys while it is locked and puts them back when
+it is not, and the panel says plainly that the desktop swipe stops at the next
+login.
 
-With Accessibility also granted, a third layer runs: an event tap that blanks the
+The app never asks for Input Monitoring. Nothing it does needs it, and it does not
+prompt for anything: page swipes are blocked with no permission at all.
+
+With Accessibility granted, a third layer runs: an event tap that blanks the
 sideways part of every scroll, so sideways scrolling inside a page stops too. It is
-an extra, never the thing the app depends on.
+an extra, never the thing the app depends on, and it is offered once in the panel
+instead of being asked for.
 
 ## Install
 
@@ -57,11 +63,9 @@ Right-click the app and choose **Open**, or run this once:
 xattr -dr com.apple.quarantine /Applications/AntiSwipe.app
 ```
 
-Switch it on and macOS may ask for **Input Monitoring**, which is how AntiSwipe
-reaches the trackpad's own settings for the swipe between desktops, and
-**Accessibility**, which adds the event filter. Page swipes are blocked with
-either. If the panel says the desktop swipe couldn't be turned off, turn Input
-Monitoring on for AntiSwipe, then flip the switch again.
+Nothing needs to be granted for the swipe lock itself. The panel offers
+**Accessibility**, which adds the event filter, if you want it; page swipes are
+blocked without it and AntiSwipe never asks twice.
 
 ## Build
 
@@ -132,8 +136,8 @@ dark panel before that.
 - A rebuild is a new app to macOS, so Accessibility and Input Monitoring access may
   need granting again after an update. A paid Apple Developer ID with notarization
   removes that.
-- The swipe between desktops needs Input Monitoring, because the app reads and
-  writes the trackpad's own preferences. The page-swipe lock needs nothing.
+- The swipe between desktops is a trackpad driver setting, so it takes effect at
+  the next login, not the moment you flip the switch. Page swipes stop at once.
 - If you quit AntiSwipe by force, the swipes come back the next time it launches.
   To get them back without launching it, turn **Swipe between pages** back on under
   System Settings → Trackpad → More Gestures.

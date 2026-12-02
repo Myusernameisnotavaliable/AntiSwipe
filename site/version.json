@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.4.0",
   "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
-  "notes": "Blocks page swipes and the swipe between desktops and full-screen apps, applying at once with no logout. Liquid Glass panel on macOS 26."
+  "notes": "No permission prompts for the swipe lock: page swipes stop at once, the desktop swipe stops at the next login. Liquid Glass panel on macOS 26."
 }
