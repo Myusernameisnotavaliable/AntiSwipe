@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
-  "notes": "No permission prompts for the swipe lock: page swipes stop at once, the desktop swipe stops at the next login. Liquid Glass panel on macOS 26."
+  "notes": "No permission prompts for the swipe lock: page swipes stop at once, the desktop swipe stops at the next login. The panel shows which version is running."
 }

@@ -683,12 +683,25 @@ final class Updater: ObservableObject {
         try? fm.removeItem(at: folder)
         guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
         let copy = folder.appendingPathComponent("AntiSwipe.zip")
+        // -noqtn keeps the download's quarantine off the app inside.
         guard (try? fm.copyItem(at: zip, to: copy)) != nil,
-              run("/usr/bin/ditto", ["-x", "-k", copy.path, folder.path]) else { return nil }
+              run("/usr/bin/ditto", ["-x", "-k", "--noqtn", copy.path, folder.path]) else { return nil }
         try? fm.removeItem(at: copy)
-        let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.first(where: { $0.hasSuffix(".app") })
-            .map { folder.appendingPathComponent($0) }
+        return app(in: folder) == nil ? nil : folder
+    }
+
+    /// The app inside an unpacked update, wherever the zip put it: some zips
+    /// wrap it in a folder, and macOS adds `._` copies beside it.
+    private static func app(in folder: URL) -> URL? {
+        let fm = FileManager.default
+        guard let walk = fm.enumerator(at: folder, includingPropertiesForKeys: nil) else { return nil }
+        for case let url as URL in walk {
+            guard url.pathExtension == "app", !url.lastPathComponent.hasPrefix("._") else { continue }
+            let contents = url.appendingPathComponent("Contents")
+            if fm.fileExists(atPath: contents.appendingPathComponent("Info.plist").path),
+               fm.fileExists(atPath: contents.appendingPathComponent("MacOS").path) { return url }
+        }
+        return nil
     }
 
     @discardableResult
@@ -705,10 +718,10 @@ final class Updater: ObservableObject {
 
     /// The app cannot replace itself while it runs, so a script does it afterwards.
     private func swap(in folder: URL) {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        guard let name = names.first(where: { $0.hasSuffix(".app") }) else {
+        guard let new = Updater.app(in: folder) else {
             busy = false
-            message = "The update holds no app."
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            message = "The update holds no app: \(names.prefix(4).joined(separator: ", "))."
             return
         }
         let old = Bundle.main.bundlePath
@@ -741,7 +754,7 @@ final class Updater: ObservableObject {
         process.arguments = [script.path,
                              String(ProcessInfo.processInfo.processIdentifier),
                              old,
-                             folder.appendingPathComponent(name).path]
+                             new.path]
         guard (try? process.run()) != nil else {
             busy = false
             message = "Couldn't start the update."
@@ -895,7 +908,11 @@ struct PanelView: View {
             Text("‹").opacity(0.35)
             Capsule().frame(width: 3, height: 16)
             Text("›").opacity(0.35)
-            Text("AntiSwipe").font(.system(size: 17, weight: .semibold)).padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("AntiSwipe").font(.system(size: 17, weight: .semibold))
+                Text("Version \(updater.version)").font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(.leading, 4)
             Spacer()
             Button {
                 m.refresh()
