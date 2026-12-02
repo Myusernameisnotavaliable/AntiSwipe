@@ -104,6 +104,116 @@ enum PageSwipe {
     }
 }
 
+// MARK: - Space swipe (three and four finger)
+
+/// The swipe that carries you to another desktop or full-screen app.
+///
+/// macOS keeps that gesture's switch in the trackpad's own preferences, and the
+/// live copy of them is a property on the HID service the trackpad publishes —
+/// the same property the Trackpad pane writes. Writing it here therefore takes
+/// effect at once, with no logout and no reboot, and reading it back says
+/// whether it worked. Writing the preference file alone does nothing: the
+/// driver only reads that when it loads, which is why it has to be this one.
+///
+/// The HID functions below are not in the SDK's headers, so they are looked up
+/// at run time. Seeing the trackpad's services needs Input Monitoring access,
+/// which the panel asks for; without it this reports false and the app carries
+/// on with the page-swipe lock, which needs no access at all.
+enum TrackpadSwipe {
+    private static let three = "TrackpadThreeFingerHorizSwipeGesture"
+    private static let four = "TrackpadFourFingerHorizSwipeGesture"
+    private static let prefsKey = "MultitouchPreferences"
+
+    /// What the trackpad had before AntiSwipe changed it, so it goes back as it was.
+    private static let originalKey = "trackpadSwipe.original.v1"
+    private static let lockedKey = "trackpadSwipe.locked.v1"
+
+    private typealias CreateClient = @convention(c) (CFAllocator?) -> IOHIDEventSystemClient?
+    private typealias CopyServices = @convention(c) (IOHIDEventSystemClient) -> Unmanaged<CFArray>?
+    private typealias CopyProperty = @convention(c) (IOHIDServiceClient, CFString) -> Unmanaged<CFTypeRef>?
+    private typealias SetProperty = @convention(c) (IOHIDServiceClient, CFString, CFTypeRef?) -> Void
+
+    private struct HID {
+        let create: CreateClient
+        let copyServices: CopyServices
+        let copyProperty: CopyProperty
+        let setProperty: SetProperty
+    }
+
+    private static let hid: HID? = {
+        let path = "/System/Library/Frameworks/IOKit.framework/IOKit"
+        guard let handle = dlopen(path, RTLD_NOW) else { return nil }
+        func look<T>(_ name: String, _ type: T.Type) -> T? {
+            guard let symbol = dlsym(handle, name) else { return nil }
+            return unsafeBitCast(symbol, to: T.self)
+        }
+        guard let create = look("IOHIDEventSystemClientCreate", CreateClient.self),
+              let services = look("IOHIDEventSystemClientCopyServices", CopyServices.self),
+              let copy = look("IOHIDServiceClientCopyProperty", CopyProperty.self),
+              let set = look("IOHIDServiceClientSetProperty", SetProperty.self) else { return nil }
+        return HID(create: create, copyServices: services, copyProperty: copy, setProperty: set)
+    }()
+
+    /// The trackpad's HID service: the one carrying the multitouch preferences.
+    private static func trackpad(_ hid: HID) -> IOHIDServiceClient? {
+        guard let client = hid.create(kCFAllocatorDefault),
+              let raw = hid.copyServices(client) else { return nil }
+        let services = raw.takeRetainedValue()
+        for i in 0..<CFArrayGetCount(services) {
+            let service = unsafeBitCast(CFArrayGetValueAtIndex(services, i), to: IOHIDServiceClient.self)
+            if hid.copyProperty(service, prefsKey as CFString) != nil { return service }
+        }
+        return nil
+    }
+
+    private static func preferences(_ hid: HID, _ service: IOHIDServiceClient) -> [String: Any] {
+        hid.copyProperty(service, prefsKey as CFString)?.takeRetainedValue() as? [String: Any] ?? [:]
+    }
+
+    /// The switch as macOS holds it now: 0 is off, anything else is on. nil when
+    /// the trackpad can't be reached, which means nothing is known either way.
+    static func state() -> Bool? {
+        guard let hid = hid, let service = trackpad(hid) else { return nil }
+        let prefs = preferences(hid, service)
+        guard let value = prefs[three] as? Int else { return nil }
+        return value != 0
+    }
+
+    /// Turns the gesture off and reports whether the trackpad took it.
+    @discardableResult
+    static func lock() -> Bool {
+        let d = UserDefaults.standard
+        guard let hid = hid, let service = trackpad(hid) else { return false }
+        var prefs = preferences(hid, service)
+        if !d.bool(forKey: lockedKey) {
+            d.set(prefs[three] as? Int ?? 2, forKey: originalKey + ".three")
+            d.set(prefs[four] as? Int ?? 2, forKey: originalKey + ".four")
+            d.set(true, forKey: lockedKey)
+        }
+        prefs[three] = 0
+        prefs[four] = 0
+        hid.setProperty(service, prefsKey as CFString, prefs as CFDictionary)
+        return state() == false
+    }
+
+    static func restore() {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: lockedKey) else { return }
+        guard let hid = hid, let service = trackpad(hid) else { return }
+        var prefs = preferences(hid, service)
+        prefs[three] = d.integer(forKey: originalKey + ".three")
+        prefs[four] = d.integer(forKey: originalKey + ".four")
+        hid.setProperty(service, prefsKey as CFString, prefs as CFDictionary)
+        d.set(false, forKey: lockedKey)
+    }
+
+    /// A lock must not outlive the app: a crash would otherwise leave the Mac
+    /// unable to switch spaces until someone found the Trackpad pane.
+    static func restoreIfLeftLocked() {
+        if UserDefaults.standard.bool(forKey: lockedKey) { restore() }
+    }
+}
+
 // MARK: - Scroll filter (event tap)
 
 /// A second layer: with this running, even an app that starts a swipe on its own
@@ -271,6 +381,7 @@ final class Model: ObservableObject {
     @Published var needsAccessibility = false
     @Published var needsInputMonitoring = false
     @Published var filterOn = false
+    @Published var spaceSwipeOff = false
     @Published var error: String?
     @Published var shortcut: Shortcut? {
         didSet { save(); registerHotKey() }
@@ -345,7 +456,10 @@ final class Model: ObservableObject {
 
         // The lock itself: with this off, no browser starts a page swipe.
         PageSwipe.lock()
-        guard PageSwipe.current() == false else {
+        // And the swipe between desktops and full-screen apps, on the
+        // trackpad's own preferences, which macOS applies at once.
+        spaceSwipeOff = TrackpadSwipe.lock()
+        guard PageSwipe.current() == false || spaceSwipeOff else {
             enabled = false
             error = "macOS wouldn't let AntiSwipe turn off Swipe between pages."
             Log.write("lock refused: the setting is still \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
@@ -361,19 +475,21 @@ final class Model: ObservableObject {
         startFilter()
         watchPermissions()
         keepLocked()
-        Log.write("locked, filter \(filterOn)")
+        Log.write("locked, filter \(filterOn), space swipe off \(spaceSwipeOff)")
     }
 
-    /// Switches everything off and puts the Mac's own setting back as it was.
+    /// Switches everything off and puts the Mac's own settings back as they were.
     private func release() {
         keepLockedTimer?.invalidate()
         keepLockedTimer = nil
         permissionTimer?.invalidate()
         permissionTimer = nil
         PageSwipe.restore()
+        TrackpadSwipe.restore()
         SwipeBlocker.shared.stop()
         enabled = false
         filterOn = false
+        spaceSwipeOff = false
         UserDefaults.standard.set(false, forKey: enabledKey)
         Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
     }
@@ -387,6 +503,10 @@ final class Model: ObservableObject {
             if PageSwipe.current() != false {
                 PageSwipe.lock()
                 Log.write("the setting was back on, locked again")
+            }
+            if TrackpadSwipe.state() != false {
+                self.spaceSwipeOff = TrackpadSwipe.lock()
+                Log.write("the space swipe was back on, locked again")
             }
             if !self.filterOn { self.startFilter() }
         }
@@ -411,6 +531,7 @@ final class Model: ObservableObject {
         needsInputMonitoring = !CGPreflightListenEventAccess()
         guard enabled else { return }
         if PageSwipe.current() != false { PageSwipe.lock() }
+        spaceSwipeOff = TrackpadSwipe.state() == false || TrackpadSwipe.lock()
         if !filterOn { startFilter() }
     }
 
@@ -710,7 +831,7 @@ struct PanelView: View {
                     Toggle(isOn: Binding(get: { m.enabled }, set: { m.setEnabled($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(m.enabled ? "Locked in" : "Off").font(.headline)
-                            Text(m.enabled ? "Page swipes are blocked" : "Swipes work normally")
+                            Text(m.enabled ? "Page and space swipes are blocked" : "Swipes work normally")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -722,6 +843,13 @@ struct PanelView: View {
                         glassButton(m.recording ? "Press keys… (esc cancels)" : (m.shortcut?.label ?? "Record")) {
                             m.recording ? m.cancelRecording() : m.startRecording()
                         }
+                    }
+
+                    if m.enabled, !m.spaceSwipeOff {
+                        Text("macOS wouldn't let AntiSwipe turn off the swipe between desktops. Turn on Input Monitoring for AntiSwipe, then press the switch again.")
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        glassButton("Open Input Monitoring settings") { openPrivacy("Privacy_ListenEvent") }
                     }
 
                     if let e = m.error {

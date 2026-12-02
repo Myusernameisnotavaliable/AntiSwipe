@@ -141,13 +141,13 @@
       <a class="btn primary" href="downloads/AntiSwipe.zip" download>Download for Mac</a>
       <a class="btn" href="https://github.com/Myusernameisnotavaliable/AntiSwipe">View on GitHub</a>
     </div>
-    <p class="meta">Version <span data-version>1.2.0</span> · macOS 13 or later · Apple silicon and Intel</p>
+    <p class="meta">Version <span data-version>1.3.0</span> · macOS 26 or later · built for this Mac · Apple silicon and Intel</p>
   </header>
 
   <div class="grid">
     <section class="card glass">
       <h2>What it does</h2>
-      <p>A two-finger swipe can throw you back a page, or forward, before you notice. Switched on, AntiSwipe stops those page swipes in every app at once, including the ones that read the gesture before anyone else sees it.</p>
+      <p>A two-finger swipe can throw you back a page, or forward, and a three-finger one can take you to another desktop, before you notice. Switched on, AntiSwipe stops both in every app at once, including the gestures that start before anyone else sees them.</p>
       <p class="dim">It lives in your menu bar: no Dock icon, no window in the way. Vertical scrolling is untouched.</p>
     </section>
 
@@ -171,7 +171,7 @@
     <h2>First launch</h2>
     <p>AntiSwipe isn’t notarized by Apple yet, so macOS may block the first open. Right-click the app, choose <strong>Open</strong>, then confirm. Or run this once in Terminal:</p>
     <p><code>xattr -dr com.apple.quarantine /Applications/AntiSwipe.app</code></p>
-    <p class="dim">Switch it on and macOS asks for <strong>Accessibility</strong> and <strong>Input Monitoring</strong>. Swipes are blocked without them; granting both also stops sideways scrolling and three-finger swipes. Nothing is recorded or sent anywhere: the only thing it fetches is the version file when it checks for updates.</p>
+    <p class="dim">The page-swipe lock needs no permission at all. The swipe between desktops needs <strong>Input Monitoring</strong>, because that is how the app reaches the trackpad's own settings; without it the panel says so. <strong>Accessibility</strong> adds a third layer that also stops sideways scrolling inside a page. Nothing is recorded or sent anywhere: the only thing it fetches is the version file when it checks for updates.</p>
   </section>
 
   <footer>
