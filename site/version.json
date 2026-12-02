@@ -1,5 +1,5 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.4",
   "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
   "notes": "No permission prompts for the swipe lock: page swipes stop at once, the desktop swipe stops at the next login. The panel shows which version is running."
 }

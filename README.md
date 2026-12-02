@@ -3,7 +3,7 @@
 A tiny menu bar app for macOS that locks the swipes on your screen: press the
 shortcut you choose and page swipes stop, and so does the swipe between desktops
 and full-screen apps, so you stay where you are. Press it again and they work
-normally.
+normally. It stays as you left it: reopen it and it is still locked.
 
 - Lives in the menu bar as a small panel: no Dock icon, no window in the way.
 - The menu bar icon is a lock, closed while swipes are blocked and open when they are not.
@@ -133,9 +133,10 @@ dark panel before that.
 
 ## Notes
 
-- A rebuild is a new app to macOS, so Accessibility and Input Monitoring access may
-  need granting again after an update. A paid Apple Developer ID with notarization
-  removes that.
+- The switch stays where you left it: quit and reopen AntiSwipe and it is still on
+  and still locked. Quitting gives the Mac's own swipes back meanwhile.
+- A rebuild is a new app to macOS, so Accessibility access may need granting again
+  after an update. A paid Apple Developer ID with notarization removes that.
 - The swipe between desktops is a trackpad driver setting, so it takes effect at
   the next login, not the moment you flip the switch. Page swipes stop at once.
 - If you quit AntiSwipe by force, the swipes come back the next time it launches.

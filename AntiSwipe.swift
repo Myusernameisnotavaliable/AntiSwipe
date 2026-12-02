@@ -37,6 +37,7 @@ enum Log {
 /// sideways scroll it gets; with this off it never begins one.
 enum PageSwipe {
     static let key = "AppleEnableSwipeNavigateWithScrolls"
+    private static let global = kCFPreferencesAnyApplication as String
 
     /// What the setting was before AntiSwipe turned it off, so it goes back
     /// exactly as it was: on, off, or never set at all.
@@ -45,8 +46,10 @@ enum PageSwipe {
 
     /// nil when the key is not set, which macOS reads as on.
     static func current() -> Bool? {
-        guard let out = run("/usr/bin/defaults", ["read", "-g", key]) else { return nil }
-        return out.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        let domain = global as CFString
+        CFPreferencesAppSynchronize(domain)
+        guard let value = CFPreferencesCopyAppValue(key as CFString, domain) else { return nil }
+        return (value as? NSNumber)?.boolValue
     }
 
     /// What macOS itself reports. Only ever used for the log: a running app can
@@ -69,7 +72,7 @@ enum PageSwipe {
         switch d.string(forKey: original) ?? "unset" {
         case "on": write(true)
         case "off": write(false)
-        default: _ = run("/usr/bin/defaults", ["delete", "-g", key])
+        default: erase()
         }
         d.set(false, forKey: locked)
     }
@@ -86,21 +89,13 @@ enum PageSwipe {
     }
 
     private static func write(_ on: Bool) {
-        _ = run("/usr/bin/defaults", ["write", "-g", key, "-bool", on ? "true" : "false"])
+        CFPreferencesSetAppValue(key as CFString, on as CFNumber, global as CFString)
+        CFPreferencesAppSynchronize(global as CFString)
     }
 
-    private static func run(_ tool: String, _ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
+    private static func erase() {
+        CFPreferencesSetAppValue(key as CFString, nil, global as CFString)
+        CFPreferencesAppSynchronize(global as CFString)
     }
 }
 
@@ -407,10 +402,13 @@ final class Model: ObservableObject {
         // A lock can't outlive the app: if the last run never got to unlock (a
         // crash, a forced quit), the Mac's swipes are still off. Put them back.
         PageSwipe.restoreIfLeftLocked()
-        // And give them back on the way out, however the app ends.
+        SpaceSwipe.restoreIfLeftLocked()
+        // And give them back on the way out, however the app ends. The app
+        // remembers that it was on, so its next launch locks again.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            self?.release()
+            guard let self = self else { return }
+            self.release(keepOn: self.enabled)
         }
 
         if let d = UserDefaults.standard.data(forKey: key),
@@ -425,12 +423,8 @@ final class Model: ObservableObject {
         hotKey.onPress = { [weak self] in self?.setEnabled(!(self?.enabled ?? false)) }
         registerHotKey()
         Log.write("launch: accessibility \(AXIsProcessTrusted()), page swipe \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
-        if UserDefaults.standard.bool(forKey: enabledKey) {
-            // Come back on after a relaunch, once the menu bar is up.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.setEnabled(true)
-            }
-        }
+        // Come back on after a relaunch: the switch stays where you left it.
+        if UserDefaults.standard.bool(forKey: enabledKey) { setEnabled(true) }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.cancelRecording()
@@ -453,7 +447,7 @@ final class Model: ObservableObject {
 
     func setEnabled(_ on: Bool) {
         guard on else {
-            release()
+            release(keepOn: false)
             return
         }
 
@@ -481,8 +475,10 @@ final class Model: ObservableObject {
         Log.write("locked, filter \(filterOn), space swipe \(SpaceSwipe.current().map(String.init) ?? "unset")")
     }
 
-    /// Switches everything off and puts the Mac's own settings back as they were.
-    private func release() {
+    /// Switches everything off and puts the Mac's own settings back as they
+    /// were. keepOn leaves the switch itself on, which is what a quit does: the
+    /// app comes back locked at its next launch, the Mac swipes again meanwhile.
+    private func release(keepOn: Bool = false) {
         keepLockedTimer?.invalidate()
         keepLockedTimer = nil
         permissionTimer?.invalidate()
@@ -492,8 +488,8 @@ final class Model: ObservableObject {
         SwipeBlocker.shared.stop()
         enabled = false
         filterOn = false
-        UserDefaults.standard.set(false, forKey: enabledKey)
-        Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
+        UserDefaults.standard.set(keepOn, forKey: enabledKey)
+        Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset"), stays on: \(keepOn)")
     }
 
     /// macOS may have turned the setting back on (the Trackpad pane, a settings
@@ -514,12 +510,16 @@ final class Model: ObservableObject {
         }
     }
 
+    /// Tries the extra filter, and says nothing until Accessibility changes:
+    /// the lock above holds either way, so this is never a thing to ask for.
     private func startFilter() {
-        guard SwipeBlocker.shared.start() else {
-            filterOn = false
-            needsAccessibility = !AXIsProcessTrusted()
-            return
+        guard !filterOn else { return }
+        let trusted = AXIsProcessTrusted()
+        if needsAccessibility != !trusted {
+            needsAccessibility = !trusted
+            Log.write("filter: accessibility \(trusted), so the extra filter \(trusted ? "runs" : "is off")")
         }
+        guard trusted, SwipeBlocker.shared.start() else { return }
         filterOn = true
         needsAccessibility = false
     }
