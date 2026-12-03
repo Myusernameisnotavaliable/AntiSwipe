@@ -18,37 +18,29 @@ are welcome.
 
 ## How the swipes are blocked
 
-A browser starts a page swipe from the very first sideways scroll it receives, so
-filtering scroll events afterwards is too late — by the time an event tap sees the
-gesture, the page is already moving. What decides it is one system setting that
-every swipe-tracking app asks AppKit for:
+Two settings decide the swipes, and AntiSwipe turns both off through the same
+code path System Settings uses.
 
-```
-AppleEnableSwipeNavigateWithScrolls   —   "Swipe between pages"
-```
+**Page swipes** — the two-finger swipe that goes back or forward in a browser —
+are decided by one global preference, `AppleEnableSwipeNavigateWithScrolls`.
+Writing it is not enough: an app keeps the copy it read when it started and goes
+on swiping, which is why this took several tries to get right. AntiSwipe writes it
+and then posts its change notification, and every running app picks the new value
+up. Measured here: a process that still reported "on" straight after the write
+reported "off" once the notification was posted.
 
-Switched on, AntiSwipe sets it to off, and no app starts a page swipe while it is
-on. Switched off, or quit, AntiSwipe puts it back exactly as it found it (on, off,
-or never set at all), so it never leaves your Mac unable to swipe. A lock cannot
-outlive the app either: if the last run was killed, the next launch puts the
-setting back before doing anything else.
+**The swipe between desktops and full-screen apps** is a trackpad gesture. It is
+changed through `MTTGestureBackEnd` in `PreferencePanesSupport` — the private class
+the Trackpad pane itself calls. Called from AntiSwipe it moves the trackpad
+driver's live gesture from on to off at once, with no login and no permission, and
+writes the preferences so it stays that way.
 
-The swipe that carries you to another desktop or full-screen app is a different
-setting, kept by the trackpad driver in `com.apple.AppleMultitouchTrackpad`:
-`TrackpadThreeFingerHorizSwipeGesture` and `TrackpadFourFingerHorizSwipeGesture`.
-Only the driver can change it while it runs, and only System Settings may ask it
-to: an app that writes the preference alone is ignored until the driver next
-starts. So AntiSwipe writes those keys while it is locked and puts them back when
-it is not, and the panel says plainly that the desktop swipe stops at the next
-login.
+Nothing here needs Accessibility, Input Monitoring or any other permission, and
+AntiSwipe never asks for one.
 
-The app never asks for Input Monitoring. Nothing it does needs it, and it does not
-prompt for anything: page swipes are blocked with no permission at all.
-
-With Accessibility granted, a third layer runs: an event tap that blanks the
-sideways part of every scroll, so sideways scrolling inside a page stops too. It is
-an extra, never the thing the app depends on, and it is offered once in the panel
-instead of being asked for.
+The lock is not tied to the app running. Quitting AntiSwipe leaves both settings
+off, and its next launch puts them back; only switching it off restores what your
+Mac had before — on, off, or never set at all.
 
 ## Install
 
@@ -63,9 +55,7 @@ Right-click the app and choose **Open**, or run this once:
 xattr -dr com.apple.quarantine /Applications/AntiSwipe.app
 ```
 
-Nothing needs to be granted for the swipe lock itself. The panel offers
-**Accessibility**, which adds the event filter, if you want it; page swipes are
-blocked without it and AntiSwipe never asks twice.
+
 
 ## Build
 
@@ -133,21 +123,21 @@ dark panel before that.
 
 ## Notes
 
-- The switch stays where you left it: quit and reopen AntiSwipe and it is still on
-  and still locked. Quitting gives the Mac's own swipes back meanwhile.
-- A rebuild is a new app to macOS, so Accessibility access may need granting again
-  after an update. A paid Apple Developer ID with notarization removes that.
-- The swipe between desktops is a trackpad driver setting, so it takes effect at
-  the next login, not the moment you flip the switch. Page swipes stop at once.
-- If you quit AntiSwipe by force, the swipes come back the next time it launches.
-  To get them back without launching it, turn **Swipe between pages** back on under
-  System Settings → Trackpad → More Gestures.
+- The switch stays where you left it, and so do the settings: quit AntiSwipe while
+  it is on and your Mac stays locked against swipes. Its next launch locks again.
+- To get the swipes back without AntiSwipe, turn the switch off when it is open,
+  or turn **Swipe between pages** back on under System Settings → Trackpad → More
+  Gestures and set the two "Swipe between full-screen applications" gestures back
+  on under System Settings → Trackpad.
+- It leaves the three- and four-finger *vertical* swipes (Mission Control and App
+  Exposé) alone, and leaves sideways scrolling inside a page alone.
+- There is no permission to grant, so nothing has to be re-granted after an update.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `AntiSwipe.swift` | The whole app: the page-swipe lock, the scroll filter, the shortcut, the updates, the panel |
+| `AntiSwipe.swift` | The whole app: the two swipe locks, the shortcut, the updates, the panel |
 | `make_icon.swift` | Draws the app icon |
 | `build.sh` | Builds `build/AntiSwipe.app`, the zip and the site's version |
 | `index.html` | Forwards a visit to the page in `site/` |

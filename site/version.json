@@ -1,5 +1,5 @@
 {
-  "version": "1.4.4",
+  "version": "1.5.2",
   "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
-  "notes": "No permission prompts for the swipe lock: page swipes stop at once, the desktop swipe stops at the next login. The panel shows which version is running."
+  "notes": "Both swipes turn off the moment you switch it on, with no permission asked for. The lock stays while the app is closed."
 }

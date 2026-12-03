@@ -57,6 +57,15 @@ enum PageSwipe {
     /// what decides whether the lock is in place.
     static var reportedByAppKit: Bool { NSEvent.isSwipeTrackingFromScrollEventsEnabled }
 
+    /// Tells every running app that the setting changed. Without this an app
+    /// keeps the value it read at its launch and the swipe goes on: measured on
+    /// this Mac, a process only saw the change once this was posted.
+    private static func announce() {
+        DistributedNotificationCenter.default().postNotificationName(
+            NSNotification.Name("AppleEnableSwipeNavigateWithScrollsDidChangeNotification"),
+            object: nil, userInfo: nil, deliverImmediately: true)
+    }
+
     static func lock() {
         let d = UserDefaults.standard
         if !d.bool(forKey: locked) {
@@ -64,6 +73,7 @@ enum PageSwipe {
             d.set(true, forKey: locked)
         }
         write(false)
+        announce()
     }
 
     static func restore() {
@@ -74,6 +84,7 @@ enum PageSwipe {
         case "off": write(false)
         default: erase()
         }
+        announce()
         d.set(false, forKey: locked)
     }
 
@@ -103,70 +114,60 @@ enum PageSwipe {
 
 /// The swipe that carries you to another desktop or full-screen app.
 ///
-/// macOS decides this one in the trackpad driver, from two keys per trackpad:
-///
-///     com.apple.AppleMultitouchTrackpad   TrackpadThreeFingerHorizSwipeGesture
-///                                         TrackpadFourFingerHorizSwipeGesture
-///     com.apple.trackpad                  threeFingerHorizSwipeGesture
-///                                         fourFingerHorizSwipeGesture
-///
-/// An app cannot turn it off at run time. The driver keeps its own copy and only
-/// reads these when it starts: the Trackpad pane's private API, called from any
-/// process but System Settings, changes only its in-memory copy, and the
-/// trackpad's HID service refuses the write. So the app writes the keys while it
-/// is locked, puts them back when it is not, and the panel says plainly that the
-/// desktop swipe stops at the next login rather than pretending it stopped now.
+/// It belongs to the trackpad, and the Trackpad pane changes it through
+/// `MTTGestureBackEnd` in PreferencePanesSupport. That class is private, but it
+/// is exactly what System Settings calls, and the driver applies what it sets at
+/// once: called from AntiSwipe it moved this Mac's gesture from on to off with
+/// the process already gone, and left the preferences saying so too. So the swipe
+/// really does stop the moment the switch does, with no permission and no login.
 enum SpaceSwipe {
     private struct Setting {
         let domain: String
         let key: String
+        let isThreeFinger: Bool
     }
 
-    private static let global = kCFPreferencesAnyApplication as String
     private static let trackpad = "com.apple.AppleMultitouchTrackpad"
     private static let bluetooth = "com.apple.driver.AppleBluetoothMultitouch.trackpad"
 
     private static let settings: [Setting] = [
-        Setting(domain: trackpad, key: "TrackpadThreeFingerHorizSwipeGesture"),
-        Setting(domain: trackpad, key: "TrackpadFourFingerHorizSwipeGesture"),
-        Setting(domain: bluetooth, key: "TrackpadThreeFingerHorizSwipeGesture"),
-        Setting(domain: bluetooth, key: "TrackpadFourFingerHorizSwipeGesture"),
-        Setting(domain: global, key: "com.apple.trackpad.threeFingerHorizSwipeGesture"),
-        Setting(domain: global, key: "com.apple.trackpad.fourFingerHorizSwipeGesture")
+        Setting(domain: trackpad, key: "TrackpadThreeFingerHorizSwipeGesture", isThreeFinger: true),
+        Setting(domain: trackpad, key: "TrackpadFourFingerHorizSwipeGesture", isThreeFinger: false),
+        Setting(domain: bluetooth, key: "TrackpadThreeFingerHorizSwipeGesture", isThreeFinger: true),
+        Setting(domain: bluetooth, key: "TrackpadFourFingerHorizSwipeGesture", isThreeFinger: false)
     ]
 
-    /// What each key held before AntiSwipe changed it, so it goes back as it was.
-    private static let originalKey = "spaceSwipe.original.v1"
-    private static let lockedKey = "spaceSwipe.locked.v1"
+    /// What the gesture was before AntiSwipe turned it off, so it goes back as it
+    /// was. Kept as numbers because the pane's values are numbers: 0 is off.
+    private static let originalThree = "spaceSwipe.original.three.v2"
+    private static let originalFour = "spaceSwipe.original.four.v2"
+    private static let lockedKey = "spaceSwipe.locked.v2"
 
-    /// The switch as the preferences hold it: 0 is off, anything else is on.
-    static func current() -> Int? {
-        read(settings[0])
-    }
+    /// The three-finger setting as the preferences hold it: 0 is off.
+    static func current() -> Int? { read(settings[0]) }
+
+    /// False when the live call could not be made, which the panel says rather
+    /// than claiming the desktop swipe stopped.
+    private(set) static var appliedLive = true
 
     static func lock() {
         let d = UserDefaults.standard
         if !d.bool(forKey: lockedKey) {
-            var saved: [String: Int] = [:]
-            for setting in settings {
-                if let value = read(setting) { saved[setting.domain + "|" + setting.key] = value }
-            }
-            d.set(saved, forKey: originalKey)
+            d.set(read(settings[0]) ?? 2, forKey: originalThree)
+            d.set(read(settings[1]) ?? 2, forKey: originalFour)
             d.set(true, forKey: lockedKey)
         }
         for setting in settings { write(setting, 0) }
-        apply()
+        appliedLive = setGesture(three: 0, four: 0)
     }
 
     static func restore() {
         let d = UserDefaults.standard
         guard d.bool(forKey: lockedKey) else { return }
-        let saved = d.dictionary(forKey: originalKey) as? [String: Int] ?? [:]
-        for setting in settings {
-            if let value = saved[setting.domain + "|" + setting.key] { write(setting, value) }
-            else { erase(setting) }
-        }
-        apply()
+        let three = d.object(forKey: originalThree) as? Int ?? 2
+        let four = d.object(forKey: originalFour) as? Int ?? 2
+        for setting in settings { write(setting, setting.isThreeFinger ? three : four) }
+        appliedLive = setGesture(three: three, four: four)
         d.set(false, forKey: lockedKey)
     }
 
@@ -176,12 +177,52 @@ enum SpaceSwipe {
         if UserDefaults.standard.bool(forKey: lockedKey) { restore() }
     }
 
-    /// Flushes the preference cache and restarts the Dock, which reads these
-    /// keys itself, so nothing is left stale on the way in or out.
-    private static func apply() {
-        _ = run("/usr/bin/killall", ["-TERM", "cfprefsd"])
-        _ = run("/usr/bin/killall", ["-TERM", "Dock"])
+    // MARK: The Trackpad pane's own back end
+
+    private static var loadedFramework = false
+    private static var backEnd: AnyObject??
+
+    private static func backend() -> AnyObject? {
+        if let cached = backEnd { return cached }
+        var object: AnyObject?
+        if !loadedFramework {
+            loadedFramework = true
+            Bundle(path: "/System/Library/PrivateFrameworks/PreferencePanesSupport.framework")?.load()
+        }
+        if let cls = NSClassFromString("MTTGestureBackEnd"),
+           let method = class_getClassMethod(cls, NSSelectorFromString("sharedInstance")) {
+            typealias Factory = @convention(c) (AnyClass, Selector) -> AnyObject
+            object = unsafeBitCast(method_getImplementation(method), to: Factory.self)(
+                cls, NSSelectorFromString("sharedInstance"))
+        }
+        backEnd = .some(object)
+        return object
     }
+
+    /// Returns false only when the pane's class is missing, which would be a macOS
+    /// that has moved it. The preferences are written either way.
+    @discardableResult
+    private static func setGesture(three: Int, four: Int) -> Bool {
+        guard let backend = backend() else { return false }
+        send(backend, "setThreeFingerHorizSwipe:", three)
+        send(backend, "setFourFingerHorizSwipe:", four)
+        // The Dock reads these keys for the gesture it performs itself.
+        for name in ["3FHorizSwipeDidChangeNotification", "4FHorizSwipeDidChangeNotification"] {
+            DistributedNotificationCenter.default().postNotificationName(
+                NSNotification.Name(name), object: nil, userInfo: nil, deliverImmediately: true)
+        }
+        return true
+    }
+
+    /// The pane's setters take a plain 64-bit integer, not an object.
+    private static func send(_ backend: AnyObject, _ name: String, _ value: Int) {
+        let selector = NSSelectorFromString(name)
+        guard let method = class_getInstanceMethod(type(of: backend), selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Int) -> Void
+        unsafeBitCast(method_getImplementation(method), to: Setter.self)(backend, selector, value)
+    }
+
+    // MARK: The stored side
 
     private static func read(_ setting: Setting) -> Int? {
         let domain = setting.domain as CFString
@@ -194,145 +235,6 @@ enum SpaceSwipe {
         let domain = setting.domain as CFString
         CFPreferencesSetAppValue(setting.key as CFString, value as CFNumber, domain)
         CFPreferencesAppSynchronize(domain)
-    }
-
-    private static func erase(_ setting: Setting) {
-        let domain = setting.domain as CFString
-        CFPreferencesSetAppValue(setting.key as CFString, nil, domain)
-        CFPreferencesAppSynchronize(domain)
-    }
-
-    private static func run(_ tool: String, _ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        process.waitUntilExit()
-        return nil
-    }
-}
-
-// MARK: - Scroll filter (event tap)
-
-/// A second layer: with this running, even an app that starts a swipe on its own
-/// never sees sideways movement, and a three-finger swipe gesture is swallowed.
-/// It needs Accessibility; without it AntiSwipe still blocks page swipes through
-/// the system switch above, so the app never asks for anything it doesn't need.
-final class SwipeBlocker {
-    static let shared = SwipeBlocker()
-    fileprivate var tap: CFMachPort?
-    private var source: CFRunLoopSource?
-    private var watchdog: Timer?
-
-    /// A three-finger swipe arrives as a swipe gesture event; Core Graphics has
-    /// no public `CGEventType` case for it, only the raw number 31.
-    private static let swipe: UInt32 = 31
-
-    /// The full set first, then scroll wheel alone: if macOS refuses a bit it
-    /// drops it from the mask, so try the narrower tap as a fallback.
-    private static let masks: [CGEventMask] = [
-        (1 << CGEventType.scrollWheel.rawValue) | (1 << swipe),
-        (1 << CGEventType.scrollWheel.rawValue)
-    ]
-
-    /// How many swipe gestures have been swallowed, for the log line only.
-    static var blocked = 0
-
-    var running: Bool {
-        guard let tap = tap else { return false }
-        return CGEvent.tapIsEnabled(tap: tap)
-    }
-
-    /// Returns false when macOS won't let the app see scroll events at all.
-    @discardableResult
-    func start() -> Bool {
-        if let t = tap {
-            if CGEvent.tapIsEnabled(tap: t) { return true }
-            stop() // a disabled tap never comes back usefully; make a new one
-        }
-        for mask in SwipeBlocker.masks {
-            guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap,
-                                            place: .headInsertEventTap,
-                                            options: .defaultTap,
-                                            eventsOfInterest: mask,
-                                            callback: swipeTapCallback,
-                                            userInfo: nil) else { continue }
-            let s = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, t, 0)
-            CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
-            CGEvent.tapEnable(tap: t, enable: true)
-            guard CGEvent.tapIsEnabled(tap: t) else {
-                CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes)
-                continue
-            }
-            tap = t
-            source = s
-            watch()
-            Log.write("filter on")
-            return true
-        }
-        Log.write("no filter tap: accessibility \(AXIsProcessTrusted())")
-        return false
-    }
-
-    func stop() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
-        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
-        watchdog?.invalidate()
-        watchdog = nil
-        tap = nil
-        source = nil
-    }
-
-    /// macOS switches taps off now and then (heavy input, slow handlers), and a
-    /// switched-off tap blocks nothing while still looking fine.
-    private func watch() {
-        guard watchdog == nil else { return }
-        watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self = self, let t = self.tap else { return }
-            if !CGEvent.tapIsEnabled(tap: t) { CGEvent.tapEnable(tap: t, enable: true) }
-        }
-    }
-
-    /// The fields a trackpad reports sideways movement in. The last two are the
-    /// raw and accelerated deltas, which a swipe-tracking browser reads too.
-    private static let horizontal: [CGEventField] = [
-        .scrollWheelEventDeltaAxis2,
-        .scrollWheelEventPointDeltaAxis2,
-        .scrollWheelEventFixedPtDeltaAxis2,
-        .scrollWheelEventRawDeltaAxis2,
-        .scrollWheelEventAcceleratedDeltaAxis2
-    ]
-
-    /// Blanks the sideways part of a scroll and leaves the rest of it whole.
-    /// Dropping the event instead would cut the gesture's phase stream in half,
-    /// which can leave an app waiting for an ending that never arrives.
-    static func blankSideways(_ event: CGEvent) {
-        for field in horizontal { event.setDoubleValueField(field, value: 0) }
-    }
-}
-
-private func swipeTapCallback(_ proxy: CGEventTapProxy,
-                              _ type: CGEventType,
-                              _ event: CGEvent,
-                              _ refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
-    // macOS disables slow/idle taps; turn it back on.
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        if let t = SwipeBlocker.shared.tap { CGEvent.tapEnable(tap: t, enable: true) }
-        Log.write("filter switched off by macOS, back on")
-        return Unmanaged.passUnretained(event)
-    }
-    switch type.rawValue {
-    case CGEventType.scrollWheel.rawValue:
-        SwipeBlocker.blankSideways(event)
-        return Unmanaged.passUnretained(event)
-    case 31:
-        SwipeBlocker.blocked += 1
-        if SwipeBlocker.blocked % 50 == 1 { Log.write("swipe gesture swallowed") }
-        return nil
-    default:
-        return Unmanaged.passUnretained(event)
     }
 }
 
@@ -378,8 +280,6 @@ final class Model: ObservableObject {
 
     @Published var enabled = false
     @Published var recording = false
-    @Published var needsAccessibility = false
-    @Published var filterOn = false
     @Published var error: String?
     @Published var shortcut: Shortcut? {
         didSet { save(); registerHotKey() }
@@ -387,7 +287,6 @@ final class Model: ObservableObject {
 
     private let hotKey = HotKey()
     private var monitor: Any?
-    private var permissionTimer: Timer?
     private var keepLockedTimer: Timer?
     private let key = "shortcut.v1"
     private let enabledKey = "enabled.v1"
@@ -399,16 +298,17 @@ final class Model: ObservableObject {
     ]
 
     init() {
-        // A lock can't outlive the app: if the last run never got to unlock (a
-        // crash, a forced quit), the Mac's swipes are still off. Put them back.
-        PageSwipe.restoreIfLeftLocked()
-        SpaceSwipe.restoreIfLeftLocked()
-        // And give them back on the way out, however the app ends. The app
-        // remembers that it was on, so its next launch locks again.
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                               object: nil, queue: .main) { [weak self] _ in
-            guard let self = self else { return }
-            self.release(keepOn: self.enabled)
+        // Flags left by earlier versions, which kept a second set of them.
+        for stale in ["spaceSwipe.locked.v1", "trackpadSwipe.locked.v1"] {
+            UserDefaults.standard.removeObject(forKey: stale)
+        }
+        // The switch decides what is switched off, and it stays where it was left
+        // — including while the app isn't running, which is the point: a lock that
+        // lapsed the moment AntiSwipe quit would not be a lock. Only turning the
+        // switch off puts the Mac's own settings back.
+        if !UserDefaults.standard.bool(forKey: enabledKey) {
+            PageSwipe.restoreIfLeftLocked()
+            SpaceSwipe.restoreIfLeftLocked()
         }
 
         if let d = UserDefaults.standard.data(forKey: key),
@@ -422,7 +322,7 @@ final class Model: ObservableObject {
         }
         hotKey.onPress = { [weak self] in self?.setEnabled(!(self?.enabled ?? false)) }
         registerHotKey()
-        Log.write("launch: accessibility \(AXIsProcessTrusted()), page swipe \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
+        Log.write("launch: page swipe \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset"), space swipe \(SpaceSwipe.current().map(String.init) ?? "unset")")
         // Come back on after a relaunch: the switch stays where you left it.
         if UserDefaults.standard.bool(forKey: enabledKey) { setEnabled(true) }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
@@ -447,7 +347,7 @@ final class Model: ObservableObject {
 
     func setEnabled(_ on: Bool) {
         guard on else {
-            release(keepOn: false)
+            release()
             return
         }
 
@@ -463,33 +363,24 @@ final class Model: ObservableObject {
             return
         }
         enabled = true
-        error = nil
+        error = SpaceSwipe.appliedLive ? nil
+              : "The swipe settings were written, but macOS would not apply them until the next login."
         UserDefaults.standard.set(true, forKey: enabledKey)
 
-        // The second layer, which also stops sideways scrolling in apps and
-        // three-finger swipe gestures. It needs permissions; without them the
-        // lock above still holds, so this only ever adds to it.
-        startFilter()
-        watchPermissions()
         keepLocked()
-        Log.write("locked, filter \(filterOn), space swipe \(SpaceSwipe.current().map(String.init) ?? "unset")")
+        Log.write("locked, space swipe \(SpaceSwipe.current().map(String.init) ?? "unset"), applied live \(SpaceSwipe.appliedLive)")
     }
 
-    /// Switches everything off and puts the Mac's own settings back as they
-    /// were. keepOn leaves the switch itself on, which is what a quit does: the
-    /// app comes back locked at its next launch, the Mac swipes again meanwhile.
-    private func release(keepOn: Bool = false) {
+    /// Puts the Mac's own settings back as they were. Only the switch calls this;
+    /// quitting deliberately does not.
+    private func release() {
         keepLockedTimer?.invalidate()
         keepLockedTimer = nil
-        permissionTimer?.invalidate()
-        permissionTimer = nil
         PageSwipe.restore()
         SpaceSwipe.restore()
-        SwipeBlocker.shared.stop()
         enabled = false
-        filterOn = false
-        UserDefaults.standard.set(keepOn, forKey: enabledKey)
-        Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset"), stays on: \(keepOn)")
+        UserDefaults.standard.set(false, forKey: enabledKey)
+        Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
     }
 
     /// macOS may have turned the setting back on (the Trackpad pane, a settings
@@ -506,51 +397,17 @@ final class Model: ObservableObject {
                 SpaceSwipe.lock()
                 Log.write("the space swipe setting was back on, locked again")
             }
-            if !self.filterOn { self.startFilter() }
         }
-    }
-
-    /// Tries the extra filter, and says nothing until Accessibility changes:
-    /// the lock above holds either way, so this is never a thing to ask for.
-    private func startFilter() {
-        guard !filterOn else { return }
-        let trusted = AXIsProcessTrusted()
-        if needsAccessibility != !trusted {
-            needsAccessibility = !trusted
-            Log.write("filter: accessibility \(trusted), so the extra filter \(trusted ? "runs" : "is off")")
-        }
-        guard trusted, SwipeBlocker.shared.start() else { return }
-        filterOn = true
-        needsAccessibility = false
     }
 
     /// Called when the panel opens: macOS may have allowed something since the
     /// last look, and a switch flipped elsewhere shows up here.
     func refresh() {
-        needsAccessibility = !AXIsProcessTrusted()
         guard enabled else { return }
         if PageSwipe.current() != false { PageSwipe.lock() }
         if SpaceSwipe.current() != 0 { SpaceSwipe.lock() }
-        if !filterOn { startFilter() }
     }
 
-    /// Accessibility is applied to a running app, so keep looking while the
-    /// filter is off and add it the moment it is granted.
-    private func watchPermissions() {
-        guard permissionTimer == nil else { return }
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self = self, self.enabled, !self.filterOn else { return }
-            self.startFilter()
-        }
-    }
-
-    /// Asks for Accessibility, the only permission the extra filter needs.
-    func askForAccess() {
-        needsAccessibility = !AXIsProcessTrusted()
-        guard needsAccessibility else { return }
-        let opts = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opts)
-    }
 
     // MARK: Recording
 
@@ -777,24 +634,6 @@ final class Updater: ObservableObject {
 
 // MARK: - UI
 
-/// Opens one pane of Privacy & Security in System Settings.
-private func openPrivacy(_ pane: String) {
-    let specific = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
-    if !NSWorkspace.shared.open(specific) {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security")!)
-    }
-}
-
-/// On some macOS versions a granted permission only reaches a running app after
-/// a relaunch, so offer the restart instead of asking for one.
-private func relaunch() {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    p.arguments = ["-n", Bundle.main.bundleURL.path]
-    guard (try? p.run()) != nil else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApplication.shared.terminate(nil) }
-}
-
 @main
 struct AntiSwipeApp: App {
     @StateObject private var model = Model.shared
@@ -840,8 +679,10 @@ struct PanelView: View {
                     Toggle(isOn: Binding(get: { m.enabled }, set: { m.setEnabled($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(m.enabled ? "Locked in" : "Off").font(.headline)
-                            Text(m.enabled ? "Page swipes are blocked" : "Swipes work normally")
+                            Text(m.enabled ? "Page swipes are blocked in windows you open from now on"
+                                           : "Swipes work normally")
                                 .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .toggleStyle(.switch)
@@ -855,7 +696,7 @@ struct PanelView: View {
                     }
 
                     if m.enabled {
-                        Text("The swipe between desktops and full-screen apps stops at your next login: macOS only reads that setting when the trackpad driver starts.")
+                        Text("Swipes stay off while this is on, even with AntiSwipe closed. Turn it off here to get them back.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -863,21 +704,6 @@ struct PanelView: View {
 
                     if let e = m.error {
                         Text(e).font(.caption).foregroundStyle(.red)
-                    }
-                }
-            }
-
-            if m.enabled, m.needsAccessibility {
-                glassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Page swipes are blocked. Turning on Accessibility adds the event filter, which also stops sideways scrolling inside a page.")
-                            .font(.caption)
-                            .fixedSize(horizontal: false, vertical: true)
-                        glassButton("Open Accessibility settings") { openPrivacy("Privacy_Accessibility") }
-                        HStack {
-                            glassButton("Ask again") { m.askForAccess() }
-                            glassButton("Restart AntiSwipe") { relaunch() }
-                        }
                     }
                 }
             }
