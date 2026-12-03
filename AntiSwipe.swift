@@ -110,64 +110,78 @@ enum PageSwipe {
     }
 }
 
-// MARK: - The swipe between desktops
+// MARK: - The swipes between screens
 
-/// The swipe that carries you to another desktop or full-screen app.
+/// The gestures that carry you to another desktop, another full-screen app, or
+/// Mission Control: sideways with three or four fingers, and up with three or
+/// four.
 ///
-/// It belongs to the trackpad, and the Trackpad pane changes it through
-/// `MTTGestureBackEnd` in PreferencePanesSupport. That class is private, but it
-/// is exactly what System Settings calls, and the driver applies what it sets at
-/// once: called from AntiSwipe it moved this Mac's gesture from on to off with
-/// the process already gone, and left the preferences saying so too. So the swipe
-/// really does stop the moment the switch does, with no permission and no login.
+/// They belong to the trackpad, and the Trackpad pane changes them through
+/// `MTTGestureBackEnd` in PreferencePanesSupport. That class is private, but it is
+/// exactly what System Settings calls, and the driver applies what it sets at once
+/// — measured on this Mac, the live gesture went from on to off and back with the
+/// process already gone, and no permission was needed. The preferences are written
+/// too, so the choice survives a restart of the trackpad driver.
 enum SpaceSwipe {
+    private enum Finger { case three, four }
+
     private struct Setting {
         let domain: String
         let key: String
-        let isThreeFinger: Bool
+        let finger: Finger
+        let vertical: Bool
+
+        /// The Trackpad pane's selector for this one gesture.
+        var selector: String {
+            "set\(finger == .three ? "Three" : "Four")Finger\(vertical ? "Vert" : "Horiz")Swipe:"
+        }
+        var slot: String { domain + "|" + key }
     }
 
     private static let trackpad = "com.apple.AppleMultitouchTrackpad"
     private static let bluetooth = "com.apple.driver.AppleBluetoothMultitouch.trackpad"
 
     private static let settings: [Setting] = [
-        Setting(domain: trackpad, key: "TrackpadThreeFingerHorizSwipeGesture", isThreeFinger: true),
-        Setting(domain: trackpad, key: "TrackpadFourFingerHorizSwipeGesture", isThreeFinger: false),
-        Setting(domain: bluetooth, key: "TrackpadThreeFingerHorizSwipeGesture", isThreeFinger: true),
-        Setting(domain: bluetooth, key: "TrackpadFourFingerHorizSwipeGesture", isThreeFinger: false)
+        Setting(domain: trackpad, key: "TrackpadThreeFingerHorizSwipeGesture", finger: .three, vertical: false),
+        Setting(domain: trackpad, key: "TrackpadFourFingerHorizSwipeGesture", finger: .four, vertical: false),
+        Setting(domain: trackpad, key: "TrackpadThreeFingerVertSwipeGesture", finger: .three, vertical: true),
+        Setting(domain: trackpad, key: "TrackpadFourFingerVertSwipeGesture", finger: .four, vertical: true),
+        Setting(domain: bluetooth, key: "TrackpadThreeFingerHorizSwipeGesture", finger: .three, vertical: false),
+        Setting(domain: bluetooth, key: "TrackpadFourFingerHorizSwipeGesture", finger: .four, vertical: false),
+        Setting(domain: bluetooth, key: "TrackpadThreeFingerVertSwipeGesture", finger: .three, vertical: true),
+        Setting(domain: bluetooth, key: "TrackpadFourFingerVertSwipeGesture", finger: .four, vertical: true)
     ]
 
-    /// What the gesture was before AntiSwipe turned it off, so it goes back as it
-    /// was. Kept as numbers because the pane's values are numbers: 0 is off.
-    private static let originalThree = "spaceSwipe.original.three.v2"
-    private static let originalFour = "spaceSwipe.original.four.v2"
-    private static let lockedKey = "spaceSwipe.locked.v2"
+    /// What each gesture was before AntiSwipe turned it off, so it goes back as it
+    /// was. A number per key: 0 is off.
+    private static let originalKey = "spaceSwipe.original.v3"
+    private static let lockedKey = "spaceSwipe.locked.v3"
 
-    /// The three-finger setting as the preferences hold it: 0 is off.
+    /// The sideways gestures as the preferences hold them, for the panel.
     static func current() -> Int? { read(settings[0]) }
 
     /// False when the live call could not be made, which the panel says rather
-    /// than claiming the desktop swipe stopped.
+    /// than claiming the swipes stopped.
     private(set) static var appliedLive = true
 
     static func lock() {
         let d = UserDefaults.standard
         if !d.bool(forKey: lockedKey) {
-            d.set(read(settings[0]) ?? 2, forKey: originalThree)
-            d.set(read(settings[1]) ?? 2, forKey: originalFour)
+            var saved: [String: Int] = [:]
+            for setting in settings {
+                if let value = read(setting) { saved[setting.slot] = value }
+            }
+            d.set(saved, forKey: originalKey)
             d.set(true, forKey: lockedKey)
         }
-        for setting in settings { write(setting, 0) }
-        appliedLive = setGesture(three: 0, four: 0)
+        apply({ _ in 0 })
     }
 
     static func restore() {
         let d = UserDefaults.standard
         guard d.bool(forKey: lockedKey) else { return }
-        let three = d.object(forKey: originalThree) as? Int ?? 2
-        let four = d.object(forKey: originalFour) as? Int ?? 2
-        for setting in settings { write(setting, setting.isThreeFinger ? three : four) }
-        appliedLive = setGesture(three: three, four: four)
+        let saved = d.dictionary(forKey: originalKey) as? [String: Int] ?? [:]
+        apply({ saved[$0.slot] ?? 2 })
         d.set(false, forKey: lockedKey)
     }
 
@@ -175,6 +189,25 @@ enum SpaceSwipe {
     /// unable to change desktops even after AntiSwipe is gone.
     static func restoreIfLeftLocked() {
         if UserDefaults.standard.bool(forKey: lockedKey) { restore() }
+    }
+
+    /// Writes every gesture, then moves the live ones. One call at a time, so a
+    /// single missing selector cannot take the others down with it.
+    private static func apply(_ value: (Setting) -> Int) {
+        var live = true
+        let backend = self.backend()
+        for setting in settings {
+            let wanted = value(setting)
+            write(setting, wanted)
+            if let backend = backend { send(backend, setting.selector, wanted) }
+            else { live = false }
+        }
+        appliedLive = live
+        for name in ["3FHorizSwipeDidChangeNotification", "4FHorizSwipeDidChangeNotification",
+                     "3FVertSwipeDidChangeNotification", "4FVertSwipeDidChangeNotification"] {
+            DistributedNotificationCenter.default().postNotificationName(
+                NSNotification.Name(name), object: nil, userInfo: nil, deliverImmediately: true)
+        }
     }
 
     // MARK: The Trackpad pane's own back end
@@ -199,21 +232,6 @@ enum SpaceSwipe {
         return object
     }
 
-    /// Returns false only when the pane's class is missing, which would be a macOS
-    /// that has moved it. The preferences are written either way.
-    @discardableResult
-    private static func setGesture(three: Int, four: Int) -> Bool {
-        guard let backend = backend() else { return false }
-        send(backend, "setThreeFingerHorizSwipe:", three)
-        send(backend, "setFourFingerHorizSwipe:", four)
-        // The Dock reads these keys for the gesture it performs itself.
-        for name in ["3FHorizSwipeDidChangeNotification", "4FHorizSwipeDidChangeNotification"] {
-            DistributedNotificationCenter.default().postNotificationName(
-                NSNotification.Name(name), object: nil, userInfo: nil, deliverImmediately: true)
-        }
-        return true
-    }
-
     /// The pane's setters take a plain 64-bit integer, not an object.
     private static func send(_ backend: AnyObject, _ name: String, _ value: Int) {
         let selector = NSSelectorFromString(name)
@@ -234,6 +252,103 @@ enum SpaceSwipe {
     private static func write(_ setting: Setting, _ value: Int) {
         let domain = setting.domain as CFString
         CFPreferencesSetAppValue(setting.key as CFString, value as CFNumber, domain)
+        CFPreferencesAppSynchronize(domain)
+    }
+}
+
+// MARK: - Mission Control (F3 and Control-Up)
+
+/// F3, and Control with the up arrow, are one of macOS's own shortcuts, decided by
+/// a hot key the window server owns. `CGSSetSymbolicHotKeyEnabled` is what turns
+/// it off, live, with no permission — measured here: the shortcut went from on to
+/// off and back while every other shortcut stayed exactly as it was. The setting
+/// is written down as well, so it stays off after a restart.
+enum MissionControl {
+    private static let hotKey = 32
+    private static let domain = "com.apple.symbolichotkeys" as CFString
+    private static let dictionary = "AppleSymbolicHotKeys"
+    private static let originalKey = "missionControl.original.v1"
+    private static let lockedKey = "missionControl.locked.v1"
+
+    private typealias IsEnabled = @convention(c) (Int32) -> UInt8
+    private typealias SetEnabled = @convention(c) (Int32, UInt8) -> Void
+
+    private static var looked = false
+    private static var read: IsEnabled?
+    private static var write: SetEnabled?
+
+    private static func load() {
+        guard !looked else { return }
+        looked = true
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+                                 RTLD_NOW) else { return }
+        if let symbol = dlsym(handle, "CGSIsSymbolicHotKeyEnabled") {
+            read = unsafeBitCast(symbol, to: IsEnabled.self)
+        }
+        if let symbol = dlsym(handle, "CGSSetSymbolicHotKeyEnabled") {
+            write = unsafeBitCast(symbol, to: SetEnabled.self)
+        }
+    }
+
+    /// True when this Mac lets the shortcut be changed at all.
+    static var available: Bool { load(); return write != nil }
+
+    static var isOn: Bool { load(); return (read?(Int32(hotKey)) ?? 1) != 0 }
+
+    static func lock() {
+        let d = UserDefaults.standard
+        if !d.bool(forKey: lockedKey) {
+            let existing = (CFPreferencesCopyAppValue(dictionary as CFString, domain) as? [String: Any])?["32"]
+            let state = (existing as? [String: Any])?["enabled"] as? NSNumber
+            d.set(state == nil ? "unset" : (state!.boolValue ? "on" : "off"), forKey: originalKey)
+            d.set(true, forKey: lockedKey)
+        }
+        turnOff()
+    }
+
+    static func restore() {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: lockedKey) else { return }
+        switch d.string(forKey: originalKey) ?? "unset" {
+        case "on": store(true); turn(true)
+        case "off": store(false); turn(false)
+        default: store(nil); turn(true)
+        }
+        d.set(false, forKey: lockedKey)
+    }
+
+    /// A lock must not outlive the app.
+    static func restoreIfLeftLocked() {
+        if UserDefaults.standard.bool(forKey: lockedKey) { restore() }
+    }
+
+    private static func turnOff() {
+        store(false)
+        turn(false)
+    }
+
+    @discardableResult
+    private static func turn(_ on: Bool) -> Bool {
+        load()
+        guard let write = write else { return false }
+        write(Int32(hotKey), on ? 1 : 0)
+        return true
+    }
+
+    /// nil takes our entry away again rather than writing it.
+    private static func store(_ on: Bool?) {
+        var dict = (CFPreferencesCopyAppValue(dictionary as CFString, domain) as? [String: Any]) ?? [:]
+        if let on = on {
+            var entry = (dict["32"] as? [String: Any]) ?? [:]
+            entry["enabled"] = on
+            dict["32"] = entry
+        } else {
+            var entry = dict["32"] as? [String: Any]
+            entry?.removeValue(forKey: "enabled")
+            if let entry = entry, !entry.isEmpty { dict["32"] = entry } else { dict.removeValue(forKey: "32") }
+        }
+        CFPreferencesSetAppValue(dictionary as CFString,
+                                 dict.isEmpty ? nil : (dict as CFDictionary), domain)
         CFPreferencesAppSynchronize(domain)
     }
 }
@@ -309,6 +424,7 @@ final class Model: ObservableObject {
         if !UserDefaults.standard.bool(forKey: enabledKey) {
             PageSwipe.restoreIfLeftLocked()
             SpaceSwipe.restoreIfLeftLocked()
+            MissionControl.restoreIfLeftLocked()
         }
 
         if let d = UserDefaults.standard.data(forKey: key),
@@ -353,9 +469,10 @@ final class Model: ObservableObject {
 
         // The lock itself: with this off, no browser starts a page swipe.
         PageSwipe.lock()
-        // And the swipe between desktops and full-screen apps, which lives in
-        // the trackpad's own preferences and lands at the next login.
+        // The gestures between screens, and the shortcut that opens Mission
+        // Control, changed live the way System Settings changes them.
         SpaceSwipe.lock()
+        MissionControl.lock()
         guard PageSwipe.current() == false else {
             enabled = false
             error = "macOS wouldn't let AntiSwipe turn off Swipe between pages."
@@ -368,7 +485,7 @@ final class Model: ObservableObject {
         UserDefaults.standard.set(true, forKey: enabledKey)
 
         keepLocked()
-        Log.write("locked, space swipe \(SpaceSwipe.current().map(String.init) ?? "unset"), applied live \(SpaceSwipe.appliedLive)")
+        Log.write("locked, space swipe \(SpaceSwipe.current().map(String.init) ?? "unset"), mission control \(MissionControl.isOn ? "on" : "off"), applied live \(SpaceSwipe.appliedLive)")
     }
 
     /// Puts the Mac's own settings back as they were. Only the switch calls this;
@@ -378,6 +495,7 @@ final class Model: ObservableObject {
         keepLockedTimer = nil
         PageSwipe.restore()
         SpaceSwipe.restore()
+        MissionControl.restore()
         enabled = false
         UserDefaults.standard.set(false, forKey: enabledKey)
         Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
@@ -397,6 +515,10 @@ final class Model: ObservableObject {
                 SpaceSwipe.lock()
                 Log.write("the space swipe setting was back on, locked again")
             }
+            if MissionControl.isOn {
+                MissionControl.lock()
+                Log.write("Mission Control was back on, locked again")
+            }
         }
     }
 
@@ -406,6 +528,7 @@ final class Model: ObservableObject {
         guard enabled else { return }
         if PageSwipe.current() != false { PageSwipe.lock() }
         if SpaceSwipe.current() != 0 { SpaceSwipe.lock() }
+        if MissionControl.isOn { MissionControl.lock() }
     }
 
 
@@ -696,10 +819,12 @@ struct PanelView: View {
                     }
 
                     if m.enabled {
-                        Text("Swipes stay off while this is on, even with AntiSwipe closed. Turn it off here to get them back.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 5) {
+                            lockedRow("Page swipes", "two fingers, back and forward")
+                            lockedRow("Desktops", "three or four fingers, sideways")
+                            lockedRow("Mission Control", "swipe up, F3, or ⌃↑")
+                        }
+                        .padding(.top, 2)
                     }
 
                     if let e = m.error {
@@ -726,6 +851,15 @@ struct PanelView: View {
                 glassButton("Quit") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
             }
+        }
+    }
+
+    private func lockedRow(_ title: String, _ detail: String) -> some View {
+        HStack(spacing: 7) {
+            Circle().fill(Color.green).frame(width: 5, height: 5)
+            Text(title).font(.caption).fontWeight(.medium)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
     }
 

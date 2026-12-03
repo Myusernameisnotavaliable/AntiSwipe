@@ -1,9 +1,10 @@
 # AntiSwipe
 
-A tiny menu bar app for macOS that locks the swipes on your screen: press the
-shortcut you choose and page swipes stop, and so does the swipe between desktops
-and full-screen apps, so you stay where you are. Press it again and they work
-normally. It stays as you left it: reopen it and it is still locked.
+A tiny menu bar app for macOS that locks you to the screen you are on. Press the
+shortcut you choose and three things stop: page swipes in any browser, the
+three- and four-finger swipes between desktops and full-screen apps, and Mission
+Control — including F3 and Control with the up arrow. Press it again and they work
+normally. It stays as you left it: quit and reopen and it is still locked.
 
 - Lives in the menu bar as a small panel: no Dock icon, no window in the way.
 - The menu bar icon is a lock, closed while swipes are blocked and open when they are not.
@@ -18,8 +19,8 @@ are welcome.
 
 ## How the swipes are blocked
 
-Two settings decide the swipes, and AntiSwipe turns both off through the same
-code path System Settings uses.
+Three things decide whether you can leave the screen you are on, and AntiSwipe
+turns all of them off through the same calls System Settings makes.
 
 **Page swipes** — the two-finger swipe that goes back or forward in a browser —
 are decided by one global preference, `AppleEnableSwipeNavigateWithScrolls`.
@@ -29,11 +30,19 @@ and then posts its change notification, and every running app picks the new valu
 up. Measured here: a process that still reported "on" straight after the write
 reported "off" once the notification was posted.
 
-**The swipe between desktops and full-screen apps** is a trackpad gesture. It is
+**The swipes between desktops, full-screen apps and Mission Control** are trackpad
+gestures: three or four fingers sideways, and three or four fingers up. They are
 changed through `MTTGestureBackEnd` in `PreferencePanesSupport` — the private class
-the Trackpad pane itself calls. Called from AntiSwipe it moves the trackpad
-driver's live gesture from on to off at once, with no login and no permission, and
-writes the preferences so it stays that way.
+the Trackpad pane itself calls — one setter per gesture
+(`setThreeFingerHorizSwipe:`, `setFourFingerVertSwipe:` and so on). Called from
+AntiSwipe they move the trackpad driver's live gesture from on to off at once,
+with no login and no permission, and write the preferences so it stays that way.
+
+**Mission Control itself** — what F3 and Control with the up arrow open — is one of
+macOS's own system shortcuts. `CGSSetSymbolicHotKeyEnabled` in SkyLight turns hot
+key 32 off live, with no permission; measured here it went off and on again while
+every other system shortcut stayed exactly as it was. The turn is written to
+`com.apple.symbolichotkeys` as well, so it survives a restart.
 
 Nothing here needs Accessibility, Input Monitoring or any other permission, and
 AntiSwipe never asks for one.
@@ -126,11 +135,11 @@ dark panel before that.
 - The switch stays where you left it, and so do the settings: quit AntiSwipe while
   it is on and your Mac stays locked against swipes. Its next launch locks again.
 - To get the swipes back without AntiSwipe, turn the switch off when it is open,
-  or turn **Swipe between pages** back on under System Settings → Trackpad → More
-  Gestures and set the two "Swipe between full-screen applications" gestures back
-  on under System Settings → Trackpad.
-- It leaves the three- and four-finger *vertical* swipes (Mission Control and App
-  Exposé) alone, and leaves sideways scrolling inside a page alone.
+  or use System Settings → Trackpad to turn **Swipe between pages** and the
+  "Swipe between full-screen applications" gestures back on, and System Settings →
+  Keyboard → Keyboard Shortcuts → Mission Control to turn that shortcut back on.
+- It leaves sideways scrolling inside a page alone, and leaves App Exposé (Swipe up
+  again, or F10) and Show Desktop alone.
 - There is no permission to grant, so nothing has to be re-granted after an update.
 
 ## Files
