@@ -3,8 +3,8 @@
 A tiny menu bar app for macOS that locks you to the screen you are on. Press the
 shortcut you choose and three things stop: page swipes in any browser, the
 three- and four-finger swipes between desktops and full-screen apps, and Mission
-Control — including F3 and Control with the up arrow. Press the shortcut again
-and they all work normally. The locks stay as you left them: quit and reopen and
+Control — the three-finger swipe up and Control with the up arrow. Press the
+shortcut again and they all work normally. The locks stay as you left them: quit and reopen and
 they are still locked.
 
 - Lives in the menu bar as a small panel: no Dock icon, no window in the way.
@@ -45,19 +45,16 @@ key 32 off live, with no permission; measured here it went off and on again whil
 every other system shortcut stayed exactly as it was. The turn is written to
 `com.apple.symbolichotkeys` as well, so it survives a restart.
 
-**The F3 key** is the exception that needs one permission. This keyboard sends its
-whole function row as a single vendor-defined report, so there is no per-key HID
-usage to remap, and macOS opens Mission Control from the key it decodes. An event
-tap is the only place an app can drop it, so F3 needs Accessibility. Which key
-that is has to be learned rather than guessed, because every keyboard's report is
-its own: press **Teach F3** in the panel and then the key once, and AntiSwipe
-drops exactly that key from then on and nothing else. If no key arrives while it
-is listening, the panel says so: that keyboard's F3 never reaches an event tap,
-and no app can drop it.
+**The F3 key cannot be stopped by an app, and AntiSwipe no longer claims it.** The
+keyboard sends its whole function row as one vendor-defined report, so there is no
+per-key HID usage to remap; an app can only try to drop the key event, and
+measured here that is not enough: the event was learned from the key, dropped at
+the event layer, and macOS still opened Mission Control. It takes the key from
+below the event layer, where no app reaches. Turn it off under System Settings →
+Keyboard → Keyboard Shortcuts, next to Mission Control.
 
-Nothing here needs Input Monitoring or any other permission. Accessibility is only
-for the F3 key. Grant it once: the app is signed with a certificate of its own, so
-macOS ties the grant to that certificate and it is kept across updates.
+Nothing here needs Accessibility, Input Monitoring or any other permission, and
+AntiSwipe never asks for one.
 
 The lock is not tied to the app running. Quitting AntiSwipe leaves both settings
 off, and its next launch puts them back; only switching it off restores what your

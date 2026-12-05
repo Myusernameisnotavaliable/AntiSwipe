@@ -1,5 +1,5 @@
 {
-  "version": "1.10.1",
+  "version": "1.10.2",
   "zip": "https://raw.githubusercontent.com/Myusernameisnotavaliable/AntiSwipe/main/site/downloads/AntiSwipe.zip",
   "notes": "Locks page swipes, the gestures between desktops and Mission Control - including F3 - the moment you switch it on. No permission, and it holds while the app is closed."
 }
