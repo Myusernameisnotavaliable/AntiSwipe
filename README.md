@@ -48,12 +48,12 @@ every other system shortcut stayed exactly as it was. The turn is written to
 **The F3 key** is the exception that needs one permission. This keyboard sends its
 whole function row as a single vendor-defined report, so there is no per-key HID
 usage to remap, and macOS opens Mission Control from the key it decodes. An event
-tap is the only place an app can drop it, so F3 needs Accessibility; with it
-granted a small tap drops the function row's key by its type — the media keys
-`ev_keymap.h` lists (sound, brightness, mute, play and the rest) are let through,
-anything else is dropped — and also drops F3 as a standard function key. Every key
-type it sees is logged once, so an unexpected one is named exactly. Without
-Accessibility everything except F3 still works.
+tap is the only place an app can drop it, so F3 needs Accessibility. Which key
+that is has to be learned rather than guessed, because every keyboard's report is
+its own: press **Teach F3** in the panel and then the key once, and AntiSwipe
+drops exactly that key from then on and nothing else. If no key arrives while it
+is listening, the panel says so: that keyboard's F3 never reaches an event tap,
+and no app can drop it.
 
 Nothing here needs Input Monitoring or any other permission. Accessibility is only
 for the F3 key. Grant it once: the app is signed with a certificate of its own, so

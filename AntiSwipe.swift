@@ -405,13 +405,44 @@ final class KeyFilter {
         source = nil
     }
 
-    /// The key types already logged, so the log names each one once.
-    private static var seen: Set<Int> = []
+    /// What the keyboard sends for the Mission Control key, once it has been
+    /// taught: "subtype,data1". Nothing guesses at the number, because the
+    /// keyboard's own report decides it and differs between keyboards.
+    private static let matchKey = "f3Key.match.v1"
+    private static let teachKey = "f3Key.teach.v1"
+    private static let heardKey = "f3Key.heard.v1"
 
-    fileprivate static func saw(_ key: Int, _ data: Int) {
-        guard !seen.contains(key) else { return }
-        seen.insert(key)
-        Log.write("system key type \(key), data1 \(data)")
+    static var learned: (Int, Int)? {
+        guard let text = UserDefaults.standard.string(forKey: matchKey) else { return nil }
+        let parts = text.split(separator: ",")
+        guard parts.count == 2, let a = Int(parts[0]), let b = Int(parts[1]) else { return nil }
+        return (a, b)
+    }
+
+    static var teaching: Bool { UserDefaults.standard.bool(forKey: teachKey) }
+
+    /// Whether anything came in while it was listening, so the panel can say so.
+    static var heard: Bool { UserDefaults.standard.bool(forKey: heardKey) }
+
+    /// Listens for the next system key and remembers it: the one AntiSwipe
+    /// should drop, pressed once while nothing else is.
+    static func teach() {
+        let d = UserDefaults.standard
+        d.set(true, forKey: teachKey)
+        d.set(false, forKey: heardKey)
+        d.removeObject(forKey: matchKey)
+        Log.write("teaching: waiting for one system key")
+    }
+
+    /// Returns true when this key is the one being learned.
+    fileprivate static func learns(_ subtype: Int, _ data: Int) -> Bool {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: teachKey) else { return false }
+        d.set("\(subtype),\(data)", forKey: matchKey)
+        d.set(true, forKey: heardKey)
+        d.set(false, forKey: teachKey)
+        Log.write("learned system key \(subtype), data1 \(data)")
+        return true
     }
 
     /// macOS switches a tap off now and then; put it back so F3 stays blocked.
@@ -434,23 +465,19 @@ private func keyTapCallback(_ proxy: CGEventTapProxy,
     }
     let native = NSEvent(cgEvent: event)
     if type == .keyDown {
-        // F3 as a standard function key. No other key is touched.
-        return native?.keyCode == 99 ? nil : Unmanaged.passUnretained(event)
-    }
-    guard type.rawValue == 14, let native = native else { return Unmanaged.passUnretained(event) }
-    // A system key carries its type in bits 16 to 23 of data1; some also set it
-    // as the subtype. Both are checked, and each first sighting is logged.
-    let data = native.data1
-    let fromData = (data >> 16) & 0xFF
-    let fromSubtype = Int(native.subtype.rawValue)
-    KeyFilter.saw(fromSubtype == 8 ? fromData : fromSubtype, data)
-    // 0 to 25 are the media keys ev_keymap.h lists: sound, brightness, mute,
-    // play, the launch panel and so on. The Mission Control key is not one of
-    // them, so any other type is the function row's key and is dropped.
-    if (0...25).contains(fromData), (0...25).contains(fromSubtype) {
+        // F3 as a standard function key: learned the same way, and the only
+        // key press this ever drops.
+        let code = native.map { Int($0.keyCode) } ?? -1
+        if KeyFilter.learns(code, -1) { return Unmanaged.passUnretained(event) }
+        if let learned = KeyFilter.learned, learned.1 == -1, learned.0 == code { return nil }
         return Unmanaged.passUnretained(event)
     }
-    return nil
+    guard type.rawValue == 14, let native = native else { return Unmanaged.passUnretained(event) }
+    let subtype = Int(native.subtype.rawValue)
+    let data = native.data1
+    if KeyFilter.learns(subtype, data) { return Unmanaged.passUnretained(event) }
+    if let learned = KeyFilter.learned, learned == (subtype, data) { return nil }
+    return Unmanaged.passUnretained(event)
 }
 
 // MARK: - Global hotkey (Carbon, needs no permission)
@@ -506,7 +533,9 @@ final class Model: ObservableObject {
     private let key = "shortcut.v1"
     private let enabledKey = "enabled.v1"
     private var stopSources: [DispatchSourceSignal] = []
+    private var teachTimer: Timer?
     @Published var keyFilterOn = false
+    @Published var teaching = false
 
     private static let names: [UInt16: String] = [
         49: "Space", 36: "↩", 48: "⇥", 51: "⌫", 123: "←", 124: "→", 125: "↓", 126: "↑",
@@ -648,6 +677,25 @@ final class Model: ObservableObject {
                 let started = KeyFilter.shared.start()
                 if started { keyFilterOn = true; Log.write("the key filter started") }
             }
+        }
+    }
+
+    /// Listens for the one key to drop: the keyboard's own report decides what
+    /// the Mission Control key sends, so it is learned rather than guessed at.
+    func teachF3() {
+        guard enabled, keyFilterOn else { return }
+        KeyFilter.teach()
+        teaching = true
+        teachTimer?.invalidate()
+        teachTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            guard KeyFilter.learned != nil || !KeyFilter.teaching else { return }
+            self.teaching = false
+            self.teachTimer?.invalidate()
+            self.teachTimer = nil
+            self.error = KeyFilter.learned == nil
+                ? "No key arrived: your keyboard's F3 does not reach AntiSwipe."
+                : nil
         }
     }
 
@@ -955,6 +1003,20 @@ struct PanelView: View {
                             lockedRow("Mission Control", "swipe up, F3, or ⌃↑")
                         }
                         .padding(.top, 2)
+                        if m.keyFilterOn {
+                            Text(m.teaching
+                                 ? "Press the Mission Control key once now."
+                                 : (KeyFilter.learned != nil || KeyFilter.heard
+                                    ? "F3 is taught. Press it: it does nothing now."
+                                    : "Press Teach F3, then press that key once, so AntiSwipe learns it."))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if KeyFilter.learned == nil && !KeyFilter.teaching {
+                                glassButton("Teach F3") { m.teachF3() }
+                            }
+                        }
+
                         if !m.keyFilterOn {
                             Text("F3 needs Accessibility: the keyboard sends its whole function row as one report, so only an event filter can drop that key. Grant it, then press the switch again. Each update loses it, because the app has no signing certificate.")
                                 .font(.caption2)
