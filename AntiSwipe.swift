@@ -842,10 +842,14 @@ struct PanelView: View {
                             lockedRow("Mission Control", "swipe up, or Control with the up arrow")
                         }
                         .padding(.top, 2)
-                        Text("F3 is not something an app can stop: macOS opens Mission Control from the keyboard below its event layer. Turn it off under System Settings → Keyboard → Keyboard Shortcuts.")
+                        Text("F3 cannot be turned off by an app: the keyboard driver hands it to macOS below every layer an app can reach. Turn it off under System Settings, then Keyboard Shortcuts.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        glassButton("Open Keyboard shortcuts") {
+                            NSWorkspace.shared.open(URL(string:
+                                "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
+                        }
                     }
 
                     if let e = m.error {

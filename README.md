@@ -45,13 +45,15 @@ key 32 off live, with no permission; measured here it went off and on again whil
 every other system shortcut stayed exactly as it was. The turn is written to
 `com.apple.symbolichotkeys` as well, so it survives a restart.
 
-**The F3 key cannot be stopped by an app, and AntiSwipe no longer claims it.** The
-keyboard sends its whole function row as one vendor-defined report, so there is no
-per-key HID usage to remap; an app can only try to drop the key event, and
-measured here that is not enough: the event was learned from the key, dropped at
-the event layer, and macOS still opened Mission Control. It takes the key from
-below the event layer, where no app reaches. Turn it off under System Settings →
-Keyboard → Keyboard Shortcuts, next to Mission Control.
+**The F3 key is the one thing an app cannot turn off, and AntiSwipe says so
+rather than claiming it.** The driver's own table in `AppleHIDKeyboard.kext` says
+what F3 becomes — `0x0007003c,0xff010010`, AppleVendorKeyboard's Mission
+Control usage — and every mechanism an app has was measured against it here and
+failed: an event filter that saw the key, learned it and dropped it left Mission
+Control opening; a `hidutil` remap of that usage did not stick; the shortcut's own
+preference domain is closed to apps. The driver hands the key to macOS below all of
+them. It is turned off in System Settings → Keyboard → Keyboard Shortcuts, and the
+panel opens that pane.
 
 Nothing here needs Accessibility, Input Monitoring or any other permission, and
 AntiSwipe never asks for one.
