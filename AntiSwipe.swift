@@ -376,7 +376,7 @@ final class KeyFilter {
         }
         // A system-defined event has no CGEventType case of its own; it is
         // NX_SYSDEFINED, number 14.
-        let mask: CGEventMask = 1 << 14
+        let mask: CGEventMask = (1 << 14) | (1 << CGEventType.keyDown.rawValue)
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap,
                                         place: .headInsertEventTap,
                                         options: .defaultTap,
@@ -405,6 +405,15 @@ final class KeyFilter {
         source = nil
     }
 
+    /// The key types already logged, so the log names each one once.
+    private static var seen: Set<Int> = []
+
+    fileprivate static func saw(_ key: Int, _ data: Int) {
+        guard !seen.contains(key) else { return }
+        seen.insert(key)
+        Log.write("system key type \(key), data1 \(data)")
+    }
+
     /// macOS switches a tap off now and then; put it back so F3 stays blocked.
     private func watch() {
         guard watchdog == nil else { return }
@@ -423,11 +432,19 @@ private func keyTapCallback(_ proxy: CGEventTapProxy,
         if let t = KeyFilter.shared.tap { CGEvent.tapEnable(tap: t, enable: true) }
         return Unmanaged.passUnretained(event)
     }
-    guard type.rawValue == 14 else { return Unmanaged.passUnretained(event) }
-    // A system-defined event carries the key type in its subtype; 32 is
-    // NX_KEYTYPE_MISSION_CONTROL.
-    if NSEvent(cgEvent: event)?.subtype.rawValue == 32 { return nil }
-    return Unmanaged.passUnretained(event)
+    let native = NSEvent(cgEvent: event)
+    if type == .keyDown {
+        // F3 as a standard function key. No other key is touched.
+        return native?.keyCode == 99 ? nil : Unmanaged.passUnretained(event)
+    }
+    guard type.rawValue == 14, let native = native else { return Unmanaged.passUnretained(event) }
+    let key = Int(native.subtype.rawValue)
+    KeyFilter.saw(key, native.data1)
+    // 0 to 25 are the media keys ev_keymap.h lists: sound, brightness, mute,
+    // play, the launch panel and so on. The Mission Control key is not one of
+    // them, so any other type is the function row's key and is dropped.
+    if (0...25).contains(key) { return Unmanaged.passUnretained(event) }
+    return nil
 }
 
 // MARK: - Global hotkey (Carbon, needs no permission)
@@ -596,6 +613,8 @@ final class Model: ObservableObject {
         PageSwipe.restore()
         SpaceSwipe.restore()
         MissionControl.restore()
+        KeyFilter.shared.stop()
+        keyFilterOn = false
         enabled = false
         UserDefaults.standard.set(false, forKey: enabledKey)
         Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
