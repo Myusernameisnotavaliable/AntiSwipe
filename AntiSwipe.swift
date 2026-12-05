@@ -421,6 +421,15 @@ final class KeyFilter {
 
     static var teaching: Bool { UserDefaults.standard.bool(forKey: teachKey) }
 
+    /// How many times the taught key has been dropped, so the log says whether
+    /// the drop happens at all when the key is pressed.
+    private static var dropped = 0
+
+    fileprivate static func noteDrop() {
+        dropped += 1
+        if dropped == 1 || dropped % 10 == 0 { Log.write("dropped the taught key, \(dropped) times") }
+    }
+
     /// Whether anything came in while it was listening, so the panel can say so.
     static var heard: Bool { UserDefaults.standard.bool(forKey: heardKey) }
 
@@ -469,14 +478,20 @@ private func keyTapCallback(_ proxy: CGEventTapProxy,
         // key press this ever drops.
         let code = native.map { Int($0.keyCode) } ?? -1
         if KeyFilter.learns(code, -1) { return Unmanaged.passUnretained(event) }
-        if let learned = KeyFilter.learned, learned.1 == -1, learned.0 == code { return nil }
+        if let learned = KeyFilter.learned, learned.1 == -1, learned.0 == code {
+            KeyFilter.noteDrop()
+            return nil
+        }
         return Unmanaged.passUnretained(event)
     }
     guard type.rawValue == 14, let native = native else { return Unmanaged.passUnretained(event) }
     let subtype = Int(native.subtype.rawValue)
     let data = native.data1
     if KeyFilter.learns(subtype, data) { return Unmanaged.passUnretained(event) }
-    if let learned = KeyFilter.learned, learned == (subtype, data) { return nil }
+    if let learned = KeyFilter.learned, learned == (subtype, data) {
+        KeyFilter.noteDrop()
+        return nil
+    }
     return Unmanaged.passUnretained(event)
 }
 
@@ -1007,7 +1022,7 @@ struct PanelView: View {
                             Text(m.teaching
                                  ? "Press the Mission Control key once now."
                                  : (KeyFilter.learned != nil || KeyFilter.heard
-                                    ? "F3 is taught. Press it: it does nothing now."
+                                    ? "F3 is taught: press it and AntiSwipe drops it."
                                     : "Press Teach F3, then press that key once, so AntiSwipe learns it."))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)

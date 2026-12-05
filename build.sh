@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.10.0"   # bump this to publish an update; site/version.json is written from it
+VERSION="1.10.1"   # bump this to publish an update; site/version.json is written from it
 
 # The app is built and signed in a temporary folder, not in the project: when the
 # project sits in an iCloud or Dropbox folder the sync agent re-attaches
