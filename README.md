@@ -3,8 +3,9 @@
 A tiny menu bar app for macOS that locks you to the screen you are on. Press the
 shortcut you choose and three things stop: page swipes in any browser, the
 three- and four-finger swipes between desktops and full-screen apps, and Mission
-Control — including F3 and Control with the up arrow. Press it again and they work
-normally. It stays as you left it: quit and reopen and it is still locked.
+Control — including F3 and Control with the up arrow. The F3 key is given back
+when AntiSwipe quits. Press the shortcut again and they all work normally. The
+swipe locks stay as you left them: quit and reopen and they are still locked.
 
 - Lives in the menu bar as a small panel: no Dock icon, no window in the way.
 - The menu bar icon is a lock, closed while swipes are blocked and open when they are not.
@@ -43,6 +44,11 @@ macOS's own system shortcuts. `CGSSetSymbolicHotKeyEnabled` in SkyLight turns ho
 key 32 off live, with no permission; measured here it went off and on again while
 every other system shortcut stayed exactly as it was. The turn is written to
 `com.apple.symbolichotkeys` as well, so it survives a restart.
+
+**The F3 key** is remapped at the keyboard layer with `hidutil`, for its HID usage
+`0xC0000029F` only. Your other key remaps are kept as they are: the lock adds its
+own entry, and unlocking or quitting removes only that entry. Brightness, volume
+and the other function keys are not touched.
 
 Nothing here needs Accessibility, Input Monitoring or any other permission, and
 AntiSwipe never asks for one.
