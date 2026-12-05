@@ -438,12 +438,18 @@ private func keyTapCallback(_ proxy: CGEventTapProxy,
         return native?.keyCode == 99 ? nil : Unmanaged.passUnretained(event)
     }
     guard type.rawValue == 14, let native = native else { return Unmanaged.passUnretained(event) }
-    let key = Int(native.subtype.rawValue)
-    KeyFilter.saw(key, native.data1)
+    // A system key carries its type in bits 16 to 23 of data1; some also set it
+    // as the subtype. Both are checked, and each first sighting is logged.
+    let data = native.data1
+    let fromData = (data >> 16) & 0xFF
+    let fromSubtype = Int(native.subtype.rawValue)
+    KeyFilter.saw(fromSubtype == 8 ? fromData : fromSubtype, data)
     // 0 to 25 are the media keys ev_keymap.h lists: sound, brightness, mute,
     // play, the launch panel and so on. The Mission Control key is not one of
     // them, so any other type is the function row's key and is dropped.
-    if (0...25).contains(key) { return Unmanaged.passUnretained(event) }
+    if (0...25).contains(fromData), (0...25).contains(fromSubtype) {
+        return Unmanaged.passUnretained(event)
+    }
     return nil
 }
 

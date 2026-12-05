@@ -49,9 +49,11 @@ every other system shortcut stayed exactly as it was. The turn is written to
 whole function row as a single vendor-defined report, so there is no per-key HID
 usage to remap, and macOS opens Mission Control from the key it decodes. An event
 tap is the only place an app can drop it, so F3 needs Accessibility; with it
-granted a small tap swallows that key and nothing else. Brightness, volume and the
-other function keys are not touched, and without Accessibility everything except
-F3 still works.
+granted a small tap drops the function row's key by its type — the media keys
+`ev_keymap.h` lists (sound, brightness, mute, play and the rest) are let through,
+anything else is dropped — and also drops F3 as a standard function key. Every key
+type it sees is logged once, so an unexpected one is named exactly. Without
+Accessibility everything except F3 still works.
 
 Nothing here needs Input Monitoring or any other permission. Accessibility is only
 for the F3 key. Grant it once: the app is signed with a certificate of its own, so
