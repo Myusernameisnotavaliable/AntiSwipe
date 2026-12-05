@@ -54,7 +54,8 @@ other function keys are not touched, and without Accessibility everything except
 F3 still works.
 
 Nothing here needs Input Monitoring or any other permission. Accessibility is only
-for the F3 key, and the panel says so instead of asking for it.
+for the F3 key. Grant it once: the app is signed with a certificate of its own, so
+macOS ties the grant to that certificate and it is kept across updates.
 
 The lock is not tied to the app running. Quitting AntiSwipe leaves both settings
 off, and its next launch puts them back; only switching it off restores what your
@@ -93,6 +94,21 @@ folder that syncs through iCloud or Dropbox gets `com.apple.FinderInfo` attached
 new files within seconds, which invalidates the signature and litters the zip with
 `._` entries. Set `VERSION` at its top to the version the build is; the script
 refuses to finish if the signature doesn't verify.
+
+It signs with the **AntiSwipe Signing** certificate when the keychain has one, and
+ad-hoc otherwise. That matters: a permission macOS grants is tied to the app's
+signing identity, so with a certificate it is turned on once and kept through every
+update, while an ad-hoc app has to be granted again after each one. To make the
+certificate, trust it for code signing, and sign once by hand:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -keyout as.key -out as.crt -days 3650 \
+  -subj "/CN=AntiSwipe Signing" -addext "extendedKeyUsage=critical,codeSigning" \
+  -addext "keyUsage=critical,digitalSignature" -addext "basicConstraints=critical,CA:false"
+openssl pkcs12 -export -inkey as.key -in as.crt -out as.p12 -passout pass:antiswipe
+security import as.p12 -k ~/Library/Keychains/login.keychain-db -P antiswipe -T /usr/bin/codesign
+security add-trusted-cert -p codeSign -k ~/Library/Keychains/login.keychain-db as.crt
+```
 
 ## Updates
 

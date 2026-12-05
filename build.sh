@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.8.1"   # bump this to publish an update; site/version.json is written from it
+VERSION="1.9.0"   # bump this to publish an update; site/version.json is written from it
 
 # The app is built and signed in a temporary folder, not in the project: when the
 # project sits in an iCloud or Dropbox folder the sync agent re-attaches
@@ -53,7 +53,17 @@ PLIST
 # Every file macOS itself created here carries a provenance xattr, and ditto
 # turns each of those into ._ junk inside the zip; stripping it loses nothing.
 xattr -cr "$APP"
-codesign --force --deep --sign - "$APP"
+# Sign with the AntiSwipe Signing certificate when the keychain has it: macOS keys
+# permissions to that certificate, which stays the same across every build, so
+# Accessibility granted once is kept. Without it, ad-hoc, which changes with every
+# build and makes macOS ask again.
+if security find-identity -v -p codesigning 2>/dev/null | grep -q '"AntiSwipe Signing"'; then
+  IDENTITY="AntiSwipe Signing"
+else
+  IDENTITY="-"
+fi
+codesign --force --deep --sign "$IDENTITY" "$APP"
+echo "Signed with $IDENTITY"
 # Refuse to ship a bundle whose signature does not check out.
 codesign --verify --strict --verbose=2 "$APP"
 ditto -c -k --keepParent --norsrc "$APP" "$OUT/AntiSwipe.zip"
