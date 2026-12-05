@@ -3,9 +3,9 @@
 A tiny menu bar app for macOS that locks you to the screen you are on. Press the
 shortcut you choose and three things stop: page swipes in any browser, the
 three- and four-finger swipes between desktops and full-screen apps, and Mission
-Control — including F3 and Control with the up arrow. The F3 key is given back
-when AntiSwipe quits. Press the shortcut again and they all work normally. The
-swipe locks stay as you left them: quit and reopen and they are still locked.
+Control — including F3 and Control with the up arrow. Press the shortcut again
+and they all work normally. The locks stay as you left them: quit and reopen and
+they are still locked.
 
 - Lives in the menu bar as a small panel: no Dock icon, no window in the way.
 - The menu bar icon is a lock, closed while swipes are blocked and open when they are not.
@@ -45,13 +45,16 @@ key 32 off live, with no permission; measured here it went off and on again whil
 every other system shortcut stayed exactly as it was. The turn is written to
 `com.apple.symbolichotkeys` as well, so it survives a restart.
 
-**The F3 key** is remapped at the keyboard layer with `hidutil`, for its HID usage
-`0xC0000029F` only. Your other key remaps are kept as they are: the lock adds its
-own entry, and unlocking or quitting removes only that entry. Brightness, volume
-and the other function keys are not touched.
+**The F3 key** is the exception that needs one permission. This keyboard sends its
+whole function row as a single vendor-defined report, so there is no per-key HID
+usage to remap, and macOS opens Mission Control from the key it decodes. An event
+tap is the only place an app can drop it, so F3 needs Accessibility; with it
+granted a small tap swallows that key and nothing else. Brightness, volume and the
+other function keys are not touched, and without Accessibility everything except
+F3 still works.
 
-Nothing here needs Accessibility, Input Monitoring or any other permission, and
-AntiSwipe never asks for one.
+Nothing here needs Input Monitoring or any other permission. Accessibility is only
+for the F3 key, and the panel says so instead of asking for it.
 
 The lock is not tied to the app running. Quitting AntiSwipe leaves both settings
 off, and its next launch puts them back; only switching it off restores what your

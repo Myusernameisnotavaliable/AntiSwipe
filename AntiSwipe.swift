@@ -353,139 +353,81 @@ enum MissionControl {
     }
 }
 
-// MARK: - F3 key (HID remap)
+// MARK: - Key filter (event tap)
 
-/// The physical F3 key, which on this keyboard is Mission Control: the HID usage
-/// 0xC0000029F. `hidutil` remaps it at the HID layer, so the key sends nothing at
-/// all. Only that one usage is mapped; brightness, volume and the rest are left
-/// alone. No permission is needed, and no System Settings toggle is involved.
-///
-/// Measured here: setting the mapping and clearing it again worked unprivileged,
-/// and clearing it returns the key to exactly its stock behaviour.
-enum F3Key {
-    private static let source: UInt64 = 0xC0000029F
-    private static let originalKey = "f3Key.original.v1"
-    private static let lockedKey = "f3Key.locked.v1"
+/// Swallows the Mission Control key, which is what F3 sends, before any app sees
+/// it. This key cannot be turned off through a preference: the keyboard sends its
+/// whole function row in one vendor-defined report, so there is no per-key usage
+/// to remap, and macOS opens Mission Control from the key it decodes. An event
+/// tap is the only place an app can drop it, which is why it needs
+/// Accessibility. Nothing else here asks for a permission.
+final class KeyFilter {
+    static let shared = KeyFilter()
+    fileprivate var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var watchdog: Timer?
 
-    /// The mapping as it was before AntiSwipe changed it, kept as JSON so the
-    /// user's own entries come back in full.
-    private static func mapping(_ entries: [[String: Any]]) -> String {
-        let data = (try? JSONSerialization.data(withJSONObject: ["UserKeyMapping": entries])) ?? Data()
-        return String(data: data, encoding: .utf8) ?? "{}"
-    }
-
-    /// Reads the global mapping from hidutil. Its output is one table row per
-    /// keyboard, each with a plist-style list of entries; the entries are the same
-    /// on every row, so the first row that has any is the mapping. nil means
-    /// hidutil could not be read, which callers must treat as "leave it alone".
-    private static func currentEntries() -> [[String: Any]]? {
-        guard let out = run("/usr/bin/hidutil", ["property", "--get", "UserKeyMapping"]) else { return nil }
-        var entries: [[String: Any]] = []
-        var inside = false
-        var block: [String] = []
-        for line in out.components(separatedBy: "\n") {
-            if line.contains("UserKeyMapping") && line.contains("(") && !line.contains("(null)") {
-                inside = true; block = []; continue
-            }
-            guard inside else { continue }
-            if line.trimmingCharacters(in: .whitespaces) == ")" {
-                inside = false
-                if entries.isEmpty, let parsed = parseEntries(block) { entries = parsed }
-                continue
-            }
-            block.append(line)
-        }
-        return entries
-    }
-
-    /// Parses the `{ Key = value; ... }` rows hidutil prints.
-    private static func parseEntries(_ lines: [String]) -> [[String: Any]]? {
-        var result: [[String: Any]] = []
-        var current: [String: Any]?
-        for raw in lines {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line == "{" { current = [:]; continue }
-            if line.hasPrefix("}") {
-                if let c = current, !c.isEmpty { result.append(c) }
-                current = nil; continue
-            }
-            guard current != nil, line.hasSuffix(";"), let eq = line.firstIndex(of: "=") else { continue }
-            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
-            let value = line[line.index(after: eq)...].dropLast().trimmingCharacters(in: .whitespaces)
-            guard let number = UInt64(value) else { return nil }
-            current?[key] = NSNumber(value: number)
-        }
-        return result
-    }
-
-    /// Returns false, and changes nothing, when hidutil cannot be read.
+    /// Returns false when macOS won't let the app see key events.
     @discardableResult
-    static func lock() -> Bool {
-        guard let existing = currentEntries() else { return false }
-        let d = UserDefaults.standard
-        if !d.bool(forKey: lockedKey) {
-            d.set(try? JSONSerialization.data(withJSONObject: existing.map(plainEntry)), forKey: originalKey)
-            d.set(true, forKey: lockedKey)
+    func start() -> Bool {
+        if let t = tap {
+            if CGEvent.tapIsEnabled(tap: t) { return true }
+            stop()
         }
-        var entries = existing
-        entries.removeAll { ($0["HIDKeyboardModifierMappingSrc"] as? NSNumber)?.uint64Value == source }
-        entries.append(["HIDKeyboardModifierMappingSrc": NSNumber(value: source),
-                        "HIDKeyboardModifierMappingDst": NSNumber(value: 0)])
-        write(entries)
+        // A system-defined event has no CGEventType case of its own; it is
+        // NX_SYSDEFINED, number 14.
+        let mask: CGEventMask = 1 << 14
+        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap,
+                                        place: .headInsertEventTap,
+                                        options: .defaultTap,
+                                        eventsOfInterest: mask,
+                                        callback: keyTapCallback,
+                                        userInfo: nil) else { return false }
+        let s = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, t, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
+        CGEvent.tapEnable(tap: t, enable: true)
+        guard CGEvent.tapIsEnabled(tap: t) else {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes)
+            return false
+        }
+        tap = t
+        source = s
+        watch()
         return true
     }
 
-    /// Entries as plain JSON-safe numbers, for the saved copy.
-    private static func plainEntry(_ e: [String: Any]) -> [String: Any] {
-        e.mapValues { ($0 as? NSNumber)?.uint64Value ?? 0 }
+    func stop() {
+        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
+        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
+        watchdog?.invalidate()
+        watchdog = nil
+        tap = nil
+        source = nil
     }
 
-    static func restore() {
-        let d = UserDefaults.standard
-        guard d.bool(forKey: lockedKey) else { return }
-        guard let current = currentEntries() else { return }
-        // Keep whatever the user has mapped now, drop our F3 entry, and add back
-        // the F3 entry they had before, if they had one.
-        var entries = current
-        entries.removeAll { ($0["HIDKeyboardModifierMappingSrc"] as? NSNumber)?.uint64Value == source }
-        let saved = (d.data(forKey: originalKey)
-                     .flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [[String: Any]] ?? []
-        for entry in saved where (entry["HIDKeyboardModifierMappingSrc"] as? NSNumber)?.uint64Value == source {
-            entries.append(entry.mapValues { NSNumber(value: ($0 as? NSNumber)?.uint64Value ?? 0) })
+    /// macOS switches a tap off now and then; put it back so F3 stays blocked.
+    private func watch() {
+        guard watchdog == nil else { return }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self = self, let t = self.tap else { return }
+            if !CGEvent.tapIsEnabled(tap: t) { CGEvent.tapEnable(tap: t, enable: true) }
         }
-        write(entries)
-        d.removeObject(forKey: originalKey)
-        d.set(false, forKey: lockedKey)
     }
+}
 
-    /// A lock must not outlive the app.
-    static func restoreIfLeftLocked() {
-        if UserDefaults.standard.bool(forKey: lockedKey) { restore() }
+private func keyTapCallback(_ proxy: CGEventTapProxy,
+                            _ type: CGEventType,
+                            _ event: CGEvent,
+                            _ refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let t = KeyFilter.shared.tap { CGEvent.tapEnable(tap: t, enable: true) }
+        return Unmanaged.passUnretained(event)
     }
-
-    static var isLocked: Bool {
-        guard let entries = currentEntries() else { return false }
-        return entries.contains { ($0["HIDKeyboardModifierMappingSrc"] as? NSNumber)?.uint64Value == source }
-    }
-
-    private static func write(_ entries: [[String: Any]]) {
-        let json = mapping(entries)
-        _ = run("/usr/bin/hidutil", ["property", "--set", json])
-    }
-
-    private static func run(_ tool: String, _ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
+    guard type.rawValue == 14 else { return Unmanaged.passUnretained(event) }
+    // A system-defined event carries the key type in its subtype; 32 is
+    // NX_KEYTYPE_MISSION_CONTROL.
+    if NSEvent(cgEvent: event)?.subtype.rawValue == 32 { return nil }
+    return Unmanaged.passUnretained(event)
 }
 
 // MARK: - Global hotkey (Carbon, needs no permission)
@@ -541,6 +483,7 @@ final class Model: ObservableObject {
     private let key = "shortcut.v1"
     private let enabledKey = "enabled.v1"
     private var stopSources: [DispatchSourceSignal] = []
+    @Published var keyFilterOn = false
 
     private static let names: [UInt16: String] = [
         49: "Space", 36: "↩", 48: "⇥", 51: "⌫", 123: "←", 124: "→", 125: "↓", 126: "↑",
@@ -561,7 +504,6 @@ final class Model: ObservableObject {
             PageSwipe.restoreIfLeftLocked()
             SpaceSwipe.restoreIfLeftLocked()
             MissionControl.restoreIfLeftLocked()
-            F3Key.restoreIfLeftLocked()
         }
 
         if let d = UserDefaults.standard.data(forKey: key),
@@ -576,10 +518,6 @@ final class Model: ObservableObject {
         hotKey.onPress = { [weak self] in self?.setEnabled(!(self?.enabled ?? false)) }
         registerHotKey()
         Log.write("launch: page swipe \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset"), space swipe \(SpaceSwipe.current().map(String.init) ?? "unset")")
-        // Quitting gives the F3 key back at once. The swipe locks are not released
-        // here: they stay on while the app is closed.
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                               object: nil, queue: .main) { _ in F3Key.restore() }
         catchStops()
         // Come back on after a relaunch: the switch stays where you left it.
         if UserDefaults.standard.bool(forKey: enabledKey) { setEnabled(true) }
@@ -592,15 +530,12 @@ final class Model: ObservableObject {
     }
 
     /// A plain kill runs no quit handler, so the signals that can be caught are
-    /// turned into a clean exit that gives the F3 key back first.
+    /// turned into a clean exit, which lets macOS release the tap.
     private func catchStops() {
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler {
-                F3Key.restore()
-                exit(0)
-            }
+            source.setEventHandler { exit(0) }
             source.resume()
             stopSources.append(source)
         }
@@ -630,7 +565,7 @@ final class Model: ObservableObject {
         // Control, changed live the way System Settings changes them.
         SpaceSwipe.lock()
         MissionControl.lock()
-        let f3Blocked = F3Key.lock()
+        keyFilterOn = KeyFilter.shared.start()
         guard PageSwipe.current() == false else {
             release()
             error = "macOS wouldn't let AntiSwipe turn off Swipe between pages."
@@ -640,15 +575,17 @@ final class Model: ObservableObject {
         enabled = true
         if !SpaceSwipe.appliedLive {
             error = "The swipe settings were written, but macOS would not apply them until the next login."
-        } else if !f3Blocked {
-            error = "AntiSwipe couldn't read the keyboard's key mapping, so F3 is not blocked."
+        } else if !keyFilterOn {
+            error = "F3 is not blocked: AntiSwipe needs Accessibility for that key."
+            let opts = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
         } else {
             error = nil
         }
         UserDefaults.standard.set(true, forKey: enabledKey)
 
         keepLocked()
-        Log.write("locked, space swipe \(SpaceSwipe.current().map(String.init) ?? "unset"), mission control \(MissionControl.isOn ? "on" : "off"), F3 blocked \(f3Blocked), applied live \(SpaceSwipe.appliedLive)")
+        Log.write("locked, space swipe \(SpaceSwipe.current().map(String.init) ?? "unset"), mission control \(MissionControl.isOn ? "on" : "off"), key filter \(keyFilterOn), applied live \(SpaceSwipe.appliedLive)")
     }
 
     /// Puts the Mac's own settings back as they were. Only the switch calls this;
@@ -659,7 +596,6 @@ final class Model: ObservableObject {
         PageSwipe.restore()
         SpaceSwipe.restore()
         MissionControl.restore()
-        F3Key.restore()
         enabled = false
         UserDefaults.standard.set(false, forKey: enabledKey)
         Log.write("unlocked, the setting is back to \(PageSwipe.current().map { $0 ? "on" : "off" } ?? "unset")")
@@ -683,9 +619,9 @@ final class Model: ObservableObject {
                 MissionControl.lock()
                 Log.write("Mission Control was back on, locked again")
             }
-            if !F3Key.isLocked {
-                F3Key.lock()
-                Log.write("the F3 key was back on, locked again")
+            if !keyFilterOn {
+                let started = KeyFilter.shared.start()
+                if started { keyFilterOn = true; Log.write("the key filter started") }
             }
         }
     }
@@ -697,7 +633,7 @@ final class Model: ObservableObject {
         if PageSwipe.current() != false { PageSwipe.lock() }
         if SpaceSwipe.current() != 0 { SpaceSwipe.lock() }
         if MissionControl.isOn { MissionControl.lock() }
-        if !F3Key.isLocked { F3Key.lock() }
+        if !keyFilterOn { keyFilterOn = KeyFilter.shared.start() }
     }
 
 
@@ -994,9 +930,12 @@ struct PanelView: View {
                             lockedRow("Mission Control", "swipe up, F3, or ⌃↑")
                         }
                         .padding(.top, 2)
-                        Text("F3 comes back when AntiSwipe quits.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        if !m.keyFilterOn {
+                            Text("F3 needs Accessibility: the keyboard sends its whole function row as one report, so only an event filter can drop that key. Grant it, then press the switch again. Each update loses it, because the app has no signing certificate.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
 
                     if let e = m.error {
