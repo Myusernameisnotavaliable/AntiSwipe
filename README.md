@@ -102,21 +102,33 @@ signing identity, so with a certificate it is turned on once and kept through ev
 update, while an ad-hoc app has to be granted again after each one. To make the
 certificate, trust it for code signing, and sign once by hand:
 
+Keep the key and certificate out of the project folder, and delete them once they
+are in the keychain. The key is never committed.
+
 ```bash
+WORK="$(mktemp -d)"; cd "$WORK"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout as.key -out as.crt -days 3650 \
   -subj "/CN=AntiSwipe Signing" -addext "extendedKeyUsage=critical,codeSigning" \
   -addext "keyUsage=critical,digitalSignature" -addext "basicConstraints=critical,CA:false"
-openssl pkcs12 -export -inkey as.key -in as.crt -out as.p12 -passout pass:antiswipe
-security import as.p12 -k ~/Library/Keychains/login.keychain-db -P antiswipe -T /usr/bin/codesign
+PASS="$(openssl rand -hex 16)"
+openssl pkcs12 -export -inkey as.key -in as.crt -out as.p12 -passout env:PASS
+security import as.p12 -k ~/Library/Keychains/login.keychain-db -P "$PASS" -T /usr/bin/codesign
 security add-trusted-cert -p codeSign -k ~/Library/Keychains/login.keychain-db as.crt
+cd - >/dev/null; rm -rf "$WORK"
 ```
 
 ## Updates
 
 The app updates itself. On launch, and from **Check for Updates** in the panel, it
 reads `site/version.json`. When that names a newer version, the panel offers
-**Update**, which downloads `site/downloads/AntiSwipe.zip`, swaps the app for it and
-reopens it.
+**Update**, which downloads `site/downloads/AntiSwipe.zip`, checks it, swaps the app
+for it and reopens it.
+
+An update is installed only when it is signed by the same identity as the copy
+running now: its code-signing requirement must match and its signature must verify
+under that requirement. Anything else, including an unsigned, ad-hoc or tampered
+copy, is refused before anything is replaced. The feed alone cannot put code on
+your Mac.
 
 To publish a version:
 
@@ -155,6 +167,17 @@ The page is drawn in Liquid Glass: translucent panes over a coloured backdrop, w
 a bright rim and an inner light, and glass buttons. The app's panel is Liquid Glass
 too on macOS 26 and later (`glassEffect` and `GlassEffectContainer`), and a plain
 dark panel before that.
+
+## Security
+
+- AntiSwipe asks for no permission and runs no network service. Its only network
+  request is the version file, read over HTTPS.
+- Updates are checked against the signing identity before they are installed (see
+  Updates above).
+- Keys and certificates never go in the repository: `.gitignore` blocks `*.key`,
+  `*.p12`, `*.pem`, `*.crt` and `.env` files.
+- Report a vulnerability through a private GitHub security advisory rather than a
+  public issue.
 
 ## Notes
 

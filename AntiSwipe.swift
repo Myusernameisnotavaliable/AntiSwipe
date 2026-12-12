@@ -713,6 +713,38 @@ final class Updater: ObservableObject {
         return process.terminationStatus == 0
     }
 
+    /// True only when the update is signed by the same identity as this copy of
+    /// AntiSwipe, and is the same app. An update that fails this is never installed:
+    /// the feed alone must not be able to put code on this Mac.
+    static func isTrustedUpdate(_ app: URL) -> Bool {
+        let current = Bundle.main.bundleURL
+        guard let ours = designatedRequirement(of: current),
+              let theirs = designatedRequirement(of: app) else { return false }
+        // The same requirement means the same bundle identifier and the same signer.
+        guard ours == theirs else { return false }
+        return run("/usr/bin/codesign", ["--verify", "--strict", "-R=" + ours, app.path])
+    }
+
+    /// The requirement the app carries, e.g. `identifier "com.antiswipe.app" and
+    /// certificate leaf = H"…"`. nil when the app is not signed.
+    private static func designatedRequirement(of app: URL) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["-d", "-r-", app.path]
+        // codesign writes the requirement to standard output.
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let text = String(data: data, encoding: .utf8),
+              let line = text.split(separator: "\n").first(where: { $0.hasPrefix("designated =>") })
+        else { return nil }
+        return line.replacingOccurrences(of: "designated => ", with: "")
+    }
+
     /// The app cannot replace itself while it runs, so a script does it afterwards.
     private func swap(in folder: URL) {
         guard let new = Updater.app(in: folder) else {
@@ -721,12 +753,18 @@ final class Updater: ObservableObject {
             message = "The update holds no app: \(names.prefix(4).joined(separator: ", "))."
             return
         }
+        guard Updater.isTrustedUpdate(new) else {
+            busy = false
+            message = "The update isn't signed by AntiSwipe, so it wasn't installed."
+            return
+        }
         let old = Bundle.main.bundlePath
         let script = folder.appendingPathComponent("update.sh")
         let body = """
         #!/bin/bash
         # Waits for the old AntiSwipe to quit, then puts the new copy in its place.
         pid="$1"; old="$2"; new="$3"
+        case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
         while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
         sleep 0.5
         rm -rf "$old.old"
